@@ -1,0 +1,49 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function autenticado() {
+      return request.auth != null;
+    }
+
+    function vinculado(uidMonitoreado) {
+      return autenticado()
+        && exists(/databases/$(database)/documents/users/$(uidMonitoreado)/links/$(request.auth.uid));
+    }
+
+    match /pairingInvites/{inviteId} {
+      allow read, write: if false;
+    }
+
+    match /pairingAttempts/{uid} {
+      allow read, write: if false;
+    }
+
+    match /users/{uid} {
+      allow read, write: if false;
+
+      match /events/{eventId} {
+        allow get, list: if autenticado()
+          && (request.auth.uid == uid || vinculado(uid));
+        allow create: if autenticado()
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(["iv", "ciphertext", "createdAt"])
+          && request.resource.data.iv is string
+          && request.resource.data.ciphertext is string
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /links/{familyUid} {
+        allow get, list: if autenticado()
+          && (request.auth.uid == uid || request.auth.uid == familyUid);
+        allow create, update, delete: if false;
+      }
+
+      match /invites/{inviteId} {
+        allow get: if autenticado() && resource.data.consumedBy == request.auth.uid;
+        allow list, create, update, delete: if false;
+      }
+    }
+  }
+}

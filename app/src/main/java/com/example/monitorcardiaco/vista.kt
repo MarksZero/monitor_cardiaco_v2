@@ -1,0 +1,356 @@
+package com.example.monitorcardiaco
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+import java.io.File
+import com.google.firebase.firestore.ListenerRegistration
+
+data class EstadoPantalla(
+    val preparado: Boolean = false,
+    val hayCuentas: Boolean = false,
+    val usuario: Usuario? = null,
+    val usuarios: List<Usuario> = emptyList(),
+    val datos: JSONObject? = null,
+    val conectado: Boolean = false,
+    val ocupado: Boolean = false,
+    val mensaje: String = "",
+    val errorConexion: String = "",
+    val firebaseUid: String? = null,
+    val codigoVinculacion: String = "",
+    val eventosCompartidos: List<EventoCompartido> = emptyList(),
+    val errorCompartir: String = ""
+)
+
+class Vista(app: Application) : AndroidViewModel(app) {
+    private val base = BaseDatos(app)
+    private val compartir = CompartirDatos(app)
+    private val interno = MutableStateFlow(EstadoPantalla())
+    val estado = interno.asStateFlow()
+    private val escuchas = mutableListOf<ListenerRegistration>()
+    private val eventosPorMonitoreado = mutableMapOf<String, List<EventoCompartido>>()
+    private var operacion: Job? = null
+    private var consulta: Job? = null
+    private var visible = false
+    private var consultar = false
+    private var ultimoRegistro = 0L
+    private var ultimoRegistroCompartido = 0L
+
+    init {
+        ejecutar {
+            val existen = withContext(Dispatchers.IO) { base.hayCuentas() }
+            interno.update { it.copy(preparado = true, hayCuentas = existen) }
+            ""
+        }
+    }
+
+    fun avisar(texto: String) { interno.update { it.copy(mensaje = texto) } }
+
+    fun crearAdministrador(nombre: String, clave: String, repetida: String) {
+        ejecutar {
+            avisar("Creando administrador…")
+            require(clave == repetida) { "Las contraseñas no coinciden" }
+            withContext(Dispatchers.IO) { base.crearAdministrador(nombre, clave) }
+            interno.update { it.copy(hayCuentas = true) }
+            "Administrador creado. Ya puedes iniciar sesión sin conectar el ESP."
+        }
+    }
+
+    fun iniciarSesion(nombre: String, clave: String) {
+        ejecutar {
+            avisar("Validando usuario y contraseña…")
+            val usuario = withContext(Dispatchers.IO) { base.entrar(nombre, clave) }
+            val lista = withContext(Dispatchers.IO) {
+                if (usuario.rol == "administrador") base.listar(usuario.numero) else emptyList()
+            }
+            interno.update { it.copy(usuario = usuario, usuarios = lista, datos = null, errorConexion = "") }
+            actualizarFirebase(usuario)
+            "Sesión local iniciada. La conexión al ESP es independiente."
+        }
+    }
+
+    fun autenticarFirebase(correo: String, clave: String, crear: Boolean) {
+        val usuario = interno.value.usuario ?: return
+        ejecutar {
+            val uid = withContext(Dispatchers.IO) { compartir.autenticar(correo, clave, crear) }
+            interno.update { it.copy(firebaseUid = uid, errorCompartir = "") }
+            cargarVinculos(usuario)
+            if (crear) "Cuenta Firebase creada y conectada."
+            else "Sesión Firebase iniciada."
+        }
+    }
+
+    fun cerrarSesionFirebase() {
+        escuchas.forEach { it.remove() }
+        escuchas.clear()
+        eventosPorMonitoreado.clear()
+        compartir.cerrarSesion()
+        interno.update {
+            it.copy(firebaseUid = null, eventosCompartidos = emptyList(), codigoVinculacion = "", errorCompartir = "")
+        }
+    }
+
+    fun crearCodigoVinculacion() {
+        val usuario = interno.value.usuario ?: return
+        if (usuario.rol != "monitoreado") return
+        ejecutar {
+            val codigo = withContext(Dispatchers.IO) { compartir.crearCodigo(usuario.numero) }
+            interno.update { it.copy(codigoVinculacion = codigo) }
+            "Código creado. Vence en 10 minutos y solo se puede usar una vez."
+        }
+    }
+
+    fun aceptarCodigoVinculacion(codigo: String) {
+        val usuario = interno.value.usuario ?: return
+        if (usuario.rol != "familiar") return
+        ejecutar {
+            val monitoreado = withContext(Dispatchers.IO) {
+                compartir.aceptarCodigo(usuario.numero, codigo)
+            }
+            interno.update { it.copy(errorCompartir = "") }
+            cargarVinculos(usuario)
+            "Vínculo creado con el monitoreado $monitoreado."
+        }
+    }
+
+    fun guardarUsuario(nombre: String, clave: String, rol: String, activo: Boolean) {
+        val administrador = interno.value.usuario ?: return
+        ejecutar {
+            val lista = withContext(Dispatchers.IO) {
+                base.guardar(administrador.numero, nombre, clave, rol, activo)
+                base.listar(administrador.numero)
+            }
+            interno.update { it.copy(usuarios = lista) }
+            "Cuenta local guardada"
+        }
+    }
+
+    fun eliminarUsuario(numero: Long) {
+        val administrador = interno.value.usuario ?: return
+        ejecutar {
+            val lista = withContext(Dispatchers.IO) {
+                base.eliminar(administrador.numero, numero)
+                base.listar(administrador.numero)
+            }
+            interno.update { it.copy(usuarios = lista) }
+            "Cuenta local eliminada"
+        }
+    }
+
+    fun guardarEquipo(nombre: String, ip: String, usuario: String, clave: String) {
+        val administrador = interno.value.usuario ?: return
+        ejecutar {
+            withContext(Dispatchers.IO) { base.guardarEquipo(administrador.numero, nombre, ip, usuario, clave) }
+            "Conexión guardada en este teléfono. No se creó ninguna cuenta en el ESP."
+        }
+    }
+
+    fun conectar() {
+        if (interno.value.usuario == null) return
+        consultar = true
+        empezarConsulta()
+    }
+
+    fun empezarConsulta() {
+        visible = true
+        if (!consultar || consulta?.isActive == true || interno.value.usuario == null) return
+        consulta = viewModelScope.launch {
+            while (isActive && visible) {
+                val usuario = interno.value.usuario ?: break
+                try {
+                    val datos = withContext(Dispatchers.IO) {
+                        val actual = base.comprobarUsuario(usuario.numero)
+                        check(actual.rol == usuario.rol) { "El rol cambió; vuelve a iniciar sesión" }
+                        val respuesta = Conexion(base.leerEquipo(usuario.numero)).peticion("/status")
+                        check(respuesta.getString("role") == rolDelEquipo(actual.rol)) {
+                            "El rol del ESP no coincide con la cuenta local. Revisa la configuración."
+                        }
+                        // No interpretar campos ausentes como mediciones válidas.
+                        respuesta.getBoolean("signal")
+                        respuesta.getInt("bpm")
+                        respuesta.getLong("uptime")
+                        respuesta.optJSONObject("alert")?.let { alerta ->
+                            alerta.getString("kind")
+                            alerta.getLong("uptime")
+                            if (alerta.has("lat")) {
+                                val latitud = alerta.getDouble("lat")
+                                val longitud = alerta.getDouble("lon")
+                                val precision = alerta.getDouble("accuracy")
+                                check(latitud.isFinite() && latitud in -90.0..90.0 &&
+                                        longitud.isFinite() && longitud in -180.0..180.0 && precision.isFinite() && precision >= 0) {
+                                    "El ESP devolvió una ubicación inválida"
+                                }
+                            }
+                        }
+                        respuesta
+                    }
+                    interno.update { it.copy(datos = datos, conectado = true, errorConexion = "") }
+                    if (usuario.rol == "monitoreado" && datos.getBoolean("signal")) {
+                        try {
+                            withContext(Dispatchers.IO) { guardarRegistro(usuario.numero, datos.getInt("bpm")) }
+                        } catch (e: CancellationException) { throw e
+                        } catch (_: Exception) { avisar("Hay medición, pero no se pudo guardar el registro cifrado") }
+                        if (System.currentTimeMillis() - ultimoRegistroCompartido >= 10000) {
+                            ultimoRegistroCompartido = System.currentTimeMillis()
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    val uid = compartir.usuarioActualSiConfigurado()
+                                    val clave = compartir.clavePropia(usuario.numero)
+                                    if (uid != null && clave != null) {
+                                        compartir.publicar(uid, clave, "medicion",
+                                            JSONObject().put("bpm", datos.getInt("bpm")).put("signal", true))
+                                    }
+                                }
+                                interno.update { it.copy(errorCompartir = "") }
+                            } catch (e: CancellationException) { throw e
+                            } catch (e: Exception) {
+                                interno.update {
+                                    it.copy(errorCompartir = "No se pudo compartir la medición: ${e.message ?: "error Firebase"}")
+                                }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) { throw e
+                } catch (e: Exception) {
+                    interno.update { it.copy(conectado = false, datos = null, errorConexion = e.message ?: "No se pudo consultar el ESP") }
+                }
+                delay(2000)
+            }
+        }
+    }
+
+    private fun guardarRegistro(numero: Long, bpm: Int) {
+        val ahora = System.currentTimeMillis()
+        if (ahora - ultimoRegistro < 10000) return
+        val archivo = File(getApplication<Application>().filesDir, "bpm-$numero.cifrado")
+        val lineas = if (archivo.exists()) archivo.readLines().takeLast(999) else emptyList()
+        val lectura = Seguridad.cifrar("$ahora,$bpm", numero)
+        archivo.writeText((lineas + lectura).joinToString("\n") + "\n")
+        ultimoRegistro = ahora
+    }
+
+    fun detenerConsulta() { visible = false; consulta?.cancel(); consulta = null }
+
+    fun desconectar() {
+        consultar = false
+        consulta?.cancel(); consulta = null
+        interno.update { it.copy(conectado = false, datos = null, errorConexion = "") }
+    }
+
+    fun cerrarSesion() {
+        desconectar()
+        operacion?.cancel(); operacion = null
+        cerrarSesionFirebase()
+        ultimoRegistro = 0
+        ultimoRegistroCompartido = 0
+        interno.value = EstadoPantalla(preparado = true, hayCuentas = true)
+    }
+
+    fun guardarUmbrales(bajo: Int, alto: Int) {
+        val usuario = interno.value.usuario ?: return
+        ejecutar {
+            require(bajo in 30..150 && alto in 60..220 && bajo < alto) { "Umbrales inválidos" }
+            withContext(Dispatchers.IO) {
+                check(base.comprobarUsuario(usuario.numero).rol == "administrador") { "Acceso denegado" }
+                Conexion(base.leerEquipo(usuario.numero)).peticion("/config", JSONObject().put("low", bajo).put("high", alto))
+            }
+            "Umbrales guardados en el ESP"
+        }
+    }
+
+    fun enviarSos() {
+        val usuario = interno.value.usuario ?: return
+        ejecutar {
+            val equipo = withContext(Dispatchers.IO) {
+                check(base.comprobarUsuario(usuario.numero).rol == "monitoreado") { "Acceso denegado" }
+                base.leerEquipo(usuario.numero)
+            }
+            avisar("Buscando ubicación hasta 8 segundos…")
+            val ubicacion = getApplication<Application>().obtenerUbicacion()
+            val cuerpo = JSONObject().put("kind", "manual")
+            if (ubicacion != null) cuerpo.put("lat", ubicacion.latitude).put("lon", ubicacion.longitude).put("accuracy", ubicacion.accuracy.toDouble())
+            avisar("Enviando SOS…")
+            withContext(Dispatchers.IO) { Conexion(equipo).peticion("/alert", cuerpo) }
+            val ubicacionMensaje = if (ubicacion == null) "sin ubicación" else "con ubicación"
+            val uid = compartir.usuarioActualSiConfigurado()
+            val clave = compartir.clavePropia(usuario.numero)
+            if (uid != null && clave != null) {
+                try {
+                    withContext(Dispatchers.IO) { compartir.publicar(uid, clave, "sos", cuerpo) }
+                    interno.update { it.copy(errorCompartir = "") }
+                    "SOS publicado en el ESP y cifrado en Firebase $ubicacionMensaje."
+                } catch (e: CancellationException) { throw e
+                } catch (e: Exception) {
+                    interno.update { it.copy(errorCompartir = "El SOS llegó al ESP, pero no se compartió en Firebase: ${e.message ?: "error"}") }
+                    "SOS publicado en el ESP $ubicacionMensaje; falló la copia cifrada en Firebase."
+                }
+            } else {
+                interno.update {
+                    it.copy(errorCompartir = "El SOS llegó al ESP, pero falta iniciar sesión en Firebase o crear un código de vínculo.")
+                }
+                "SOS publicado en el ESP $ubicacionMensaje; todavía no está compartido con familiares."
+            }
+        }
+    }
+
+    private fun actualizarFirebase(usuario: Usuario) {
+        val uid = compartir.usuarioActualSiConfigurado()
+        interno.update {
+            it.copy(firebaseUid = uid, codigoVinculacion = "", eventosCompartidos = emptyList(), errorCompartir = "")
+        }
+        if (uid != null) cargarVinculos(usuario)
+    }
+
+    private fun cargarVinculos(usuario: Usuario) {
+        escuchas.forEach { it.remove() }
+        escuchas.clear()
+        eventosPorMonitoreado.clear()
+        if (usuario.rol != "familiar") {
+            interno.update { it.copy(eventosCompartidos = emptyList()) }
+            return
+        }
+        val vinculos = try {
+            compartir.restaurarVinculos(usuario.numero)
+        } catch (e: Exception) {
+            interno.update { it.copy(errorCompartir = e.message ?: "No se pudieron abrir los vínculos guardados.") }
+            return
+        }
+        vinculos.forEach { vinculo ->
+            val escucha = compartir.observar(vinculo.monitoreado, vinculo.clave, { nuevos ->
+                eventosPorMonitoreado[vinculo.monitoreado] = nuevos
+                interno.update {
+                    it.copy(eventosCompartidos = eventosPorMonitoreado.values.flatten()
+                        .sortedByDescending(EventoCompartido::momento))
+                }
+            }, { error ->
+                interno.update { it.copy(errorCompartir = error) }
+            })
+            escuchas.add(escucha)
+        }
+    }
+
+    private fun ejecutar(tarea: suspend () -> String) {
+        if (operacion?.isActive == true) return
+        interno.update { it.copy(ocupado = true) }
+        operacion = viewModelScope.launch {
+            try {
+                val mensaje = tarea()
+                interno.update { it.copy(ocupado = false, mensaje = mensaje) }
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                interno.update { it.copy(ocupado = false, mensaje = e.message ?: "No se pudo completar la operación") }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        escuchas.forEach { it.remove() }
+        base.close()
+        super.onCleared()
+    }
+}
