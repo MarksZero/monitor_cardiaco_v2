@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    id("com.google.gms.google-services")
 }
 
 if (file("google-services.json").exists()) {
@@ -60,4 +61,14 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    // Firebase BoM
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
+    // Inicio de sesión
+    implementation("com.google.firebase:firebase-auth")
+    // Base de datos
+    implementation("com.google.firebase:firebase-firestore")
+    // Funciones del servidor
+    implementation("com.google.firebase:firebase-functions")
+    // Notificaciones
+    implementation("com.google.firebase:firebase-messaging")
 }
