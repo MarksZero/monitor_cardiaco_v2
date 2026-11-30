@@ -4,6 +4,17 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
+val hostFirebaseDemo = providers.gradleProperty("firebaseDemoHost").orElse("10.0.2.2")
+
+fun hostPrivado(ip: String): Boolean {
+    val partes = ip.split(".")
+    if (partes.size != 4 || partes.any { !it.matches(Regex("0|[1-9][0-9]{0,2}")) }) return false
+    val octetos = partes.map(String::toInt)
+    if (octetos.any { it !in 0..255 }) return false
+    return octetos[0] == 10 ||
+        (octetos[0] == 172 && octetos[1] in 16..31) ||
+        (octetos[0] == 192 && octetos[1] == 168)
+}
 
 android {
     namespace = "com.example.monitorcardiaco"
@@ -17,11 +28,21 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "FIREBASE_DEMO_HOST", "\"\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
+        create("demo") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".demo"
+            versionNameSuffix = "-demo"
+            matchingFallbacks += "debug"
+            val ip = hostFirebaseDemo.get()
+            require(hostPrivado(ip)) { "firebaseDemoHost debe ser una dirección IPv4 privada." }
+            buildConfigField("String", "FIREBASE_DEMO_HOST", "\"$ip\"")
+        }
         release {
             optimization {
                 enable = true
@@ -34,6 +55,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }

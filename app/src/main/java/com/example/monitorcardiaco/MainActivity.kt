@@ -56,6 +56,9 @@ class MainActivity : ComponentActivity() {
     private val permisoRed = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) modelo.conectar() else modelo.avisar("Concede acceso a la red local para consultar el ESP")
     }
+    private val permisoFirebaseDemo = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (!it) modelo.avisar("Concede acceso a la red local para conectar Firebase de la demo.")
+    }
     private val permisoUbicacion = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         modelo.enviarSos()
     }
@@ -63,6 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        FirebaseDemo.configurar()
         modelo = ViewModelProvider(this)[Vista::class.java]
         val desplazamiento = ScrollView(this)
         caja = LinearLayout(this).apply {
@@ -77,6 +81,12 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(desplazamiento)
         mensaje = texto("Abriendo cuentas…")
+        if (savedInstanceState == null && BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty() &&
+            Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
+        ) {
+            permisoFirebaseDemo.launch("android.permission.ACCESS_LOCAL_NETWORK")
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 modelo.estado.collect { estado ->
