@@ -3,10 +3,15 @@ package com.example.monitorcardiaco
 import android.Manifest
 import android.app.AlertDialog
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.*
 import androidx.activity.ComponentActivity
@@ -18,13 +23,19 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private lateinit var modelo: Vista
     private lateinit var caja: LinearLayout
     private lateinit var mensaje: TextView
     private var informe: TextView? = null
+    private var valorPulso: TextView? = null
+    private var estadoSenal: TextView? = null
+    private var indicadorSenal: GradientDrawable? = null
     private var lista: TextView? = null
     private var estadoCompartir: TextView? = null
     private var pantalla = ""
@@ -65,7 +76,14 @@ class MainActivity : ComponentActivity() {
                     }
                     if (nueva != pantalla) {
                         pantalla = nueva
-                        caja.removeAllViews(); botones.clear(); lista = null; informe = null; estadoCompartir = null
+                        caja.removeAllViews()
+                        botones.clear()
+                        lista = null
+                        informe = null
+                        valorPulso = null
+                        estadoSenal = null
+                        indicadorSenal = null
+                        estadoCompartir = null
                         when (nueva) {
                             "cargando" -> mensaje = texto("Abriendo cuentas…")
                             "registro" -> mostrarRegistro()
@@ -140,13 +158,42 @@ class MainActivity : ComponentActivity() {
             modelo.iniciarSesion(nombre.text.toString(), clave.text.toString())
             clave.text.clear()
         }
+        boton("Recuperar contraseña") { mostrarRecuperacion() }
         mensaje = texto("")
+    }
+
+    private fun mostrarRecuperacion() {
+        val campos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val nombre = EditText(this).apply { hint = "Usuario" }
+        val codigo = EditText(this).apply { hint = "Código de recuperación" }
+        val clave = EditText(this).apply { hint = "Contraseña nueva" }
+        val repetida = EditText(this).apply { hint = "Repetir contraseña nueva" }
+        for (entrada in listOf(codigo, clave, repetida)) {
+            entrada.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            entrada.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            entrada.isSaveEnabled = false
+        }
+        listOf(nombre, codigo, clave, repetida).forEach { campos.addView(it) }
+        val dialogo = AlertDialog.Builder(this)
+            .setTitle("Recuperar contraseña")
+            .setView(campos)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Cambiar contraseña") { _, _ ->
+                modelo.recuperarCuenta(nombre.text.toString(), codigo.text.toString(),
+                    clave.text.toString(), repetida.text.toString())
+            }.create()
+        dialogo.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialogo.show()
     }
 
     private fun mostrarUsuario(usuario: Usuario) {
         texto("${usuario.nombre} · ${usuario.rol}", 24f)
         mensaje = texto("")
         if (usuario.rol == "administrador") mostrarAdministracion()
+        mostrarTarjetaPulso()
+        if (usuario.rol == "monitoreado") {
+            boton("Ver historial") { modelo.abrirHistorial(::mostrarHistorial) }
+        }
         texto("Conexión con el equipo", 20f)
         texto("Es independiente del inicio de sesión. Requiere configurar credenciales del ESP y un firmware compatible.")
         boton("Conectar / probar ESP") {
@@ -174,7 +221,101 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (usuario.rol == "monitoreado" || usuario.rol == "familiar") mostrarCompartir(usuario)
+        boton("Generar código de recuperación") {
+            modelo.generarRecuperacion { codigo ->
+                if (!isFinishing && !isDestroyed) {
+                    val dialogo = AlertDialog.Builder(this)
+                        .setTitle("Código de recuperación")
+                        .setMessage("Guárdalo fuera del teléfono. Solo se puede usar una vez.\n\n$codigo")
+                        .setPositiveButton("Entendido", null)
+                        .create()
+                    dialogo.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    dialogo.show()
+                }
+            }
+        }
         boton("Cerrar sesión") { modelo.cerrarSesion() }
+    }
+
+    private fun dp(valor: Int) = (valor * resources.displayMetrics.density).roundToInt()
+
+    private fun mostrarTarjetaPulso() {
+        val tarjeta = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(18), dp(16), dp(18))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                val color = TextView(context).currentTextColor
+                setStroke(dp(1), Color.argb(55, Color.red(color), Color.green(color), Color.blue(color)))
+            }
+        }
+        caja.addView(tarjeta, LinearLayout.LayoutParams(-1, -2))
+        tarjeta.addView(TextView(this).apply {
+            text = "Pulsaciones"
+            textSize = 18f
+        })
+        valorPulso = TextView(this).apply {
+            text = "— BPM"
+            textSize = 44f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }.also { tarjeta.addView(it) }
+        indicadorSenal = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.GRAY)
+        }
+        val estado = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        estado.addView(View(this).apply {
+            background = indicadorSenal
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { marginEnd = dp(8) })
+        estadoSenal = TextView(this).apply { textSize = 14f }.also { estado.addView(it) }
+        tarjeta.addView(estado)
+    }
+
+    private fun mostrarHistorial(registros: ResumenHistorialPulso) {
+        if (isFinishing || isDestroyed) return
+        val mediciones = registros.mediciones
+        val contenido = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val alertas = mediciones.count { it.estado == EstadoPulso.BAJO || it.estado == EstadoPulso.ALTO }
+        contenido.addView(TextView(this).apply {
+            text = if (mediciones.isEmpty()) "Aún no hay lecturas para mostrar."
+            else "${mediciones.size} mediciones · $alertas fuera de umbral"
+            val sinUmbral = mediciones.count { it.estado == null }
+            if (sinUmbral > 0) append("\n$sinUmbral sin umbral registrado.")
+            if (registros.ilegibles > 0) append("\nRegistros que no se pudieron leer: ${registros.ilegibles}.")
+            setPadding(0, 0, 0, dp(10))
+        })
+        if (mediciones.isNotEmpty()) {
+            val fecha = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.forLanguageTag("es-CL"))
+            val adaptador = object : ArrayAdapter<MedicionPulso>(
+                this, android.R.layout.simple_list_item_2, mediciones
+            ) {
+                override fun getView(posicion: Int, reutilizada: View?, padre: ViewGroup): View {
+                    val fila = reutilizada ?: layoutInflater.inflate(android.R.layout.simple_list_item_2, padre, false)
+                    val medicion = checkNotNull(getItem(posicion))
+                    fila.findViewById<TextView>(android.R.id.text1).text = "${medicion.bpm} BPM"
+                    fila.findViewById<TextView>(android.R.id.text2).text =
+                        listOf(fecha.format(Date(medicion.fecha)), medicion.estado?.descripcion ?: "Sin umbral registrado")
+                            .joinToString(" · ")
+                    return fila
+                }
+            }
+            val alto = minOf(dp(360), resources.displayMetrics.heightPixels / 2)
+            contenido.addView(ListView(this).apply { adapter = adaptador }, LinearLayout.LayoutParams(-1, alto))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Historial de pulsaciones")
+            .setView(contenido)
+            .setPositiveButton("Volver al monitor", null)
+            .create().apply {
+                window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                show()
+            }
     }
 
     private fun mostrarCompartir(usuario: Usuario) {
@@ -234,7 +375,7 @@ class MainActivity : ComponentActivity() {
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Eliminar") { _, _ -> modelo.eliminarUsuario(usuario.numero) }.show()
         }
-        texto("No puedes editar ni eliminar tu propia cuenta. Otra cuenta administradora puede ayudarte a cambiarla.")
+        texto("Para desbloquear otra cuenta, asígnale una contraseña nueva y guarda. Genera tu código de recuperación antes de cerrar sesión.")
         texto("Configurar acceso al ESP para una cuenta", 20f)
         texto("Las credenciales deben existir previamente en un firmware con autenticación. El firmware del informe aún no las admite.")
         val destino = campo("Nombre de la cuenta local")
@@ -248,11 +389,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun mostrarDatos(estado: EstadoPantalla) {
+        val datos = estado.datos?.takeIf { estado.conectado }
+        val bpm = datos?.takeIf { it.getBoolean("signal") }?.getInt("bpm")?.takeIf { it > 0 }
+        val clasificacion = if (datos != null && bpm != null) estadoPulso(datos, bpm) else null
+        valorPulso?.text = if (bpm != null) "$bpm BPM" else "— BPM"
+        estadoSenal?.text = when {
+            datos == null -> "ESP desconectado"
+            bpm == null -> "Sin señal de pulso válida"
+            clasificacion != null -> clasificacion.descripcion
+            else -> "Señal de pulso detectada"
+        }
+        indicadorSenal?.setColor(when {
+            bpm == null -> Color.GRAY
+            clasificacion == EstadoPulso.ALTO || clasificacion == EstadoPulso.BAJO -> 0xFFD04545.toInt()
+            else -> 0xFF279568.toInt()
+        })
         val salida = informe ?: return
-        if (!estado.conectado) { salida.text = "Sin medición actual del ESP. Las cuentas locales siguen disponibles."; return }
-        val datos = estado.datos ?: return
-        val lineas = mutableListOf("Conectado")
-        lineas.add(if (datos.getBoolean("signal")) "${datos.getInt("bpm")} BPM" else "Sin señal de pulso válida")
+        if (datos == null) {
+            salida.text = ""
+            return
+        }
+        val lineas = mutableListOf("ESP conectado")
         val alerta = datos.optJSONObject("alert")
         if (alerta == null) lineas.add("Sin alertas desde el arranque")
         else {

@@ -7,7 +7,10 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Base64
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 
 data class Usuario(val numero: Long, val nombre: String, val rol: String, val activo: Boolean)
@@ -20,7 +23,7 @@ fun rolDelEquipo(rol: String) = when (rol) {
     else -> error("Rol desconocido")
 }
 
-class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenHelper(contexto, archivo, null, 2,
+class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenHelper(contexto, archivo, null, 3,
     DatabaseErrorHandler { throw SQLiteDatabaseCorruptException("Base dañada. No se borraron las cuentas; requiere recuperación.") }) {
     override fun onCreate(base: SQLiteDatabase) {
         base.execSQL("""CREATE TABLE usuarios (
@@ -29,17 +32,19 @@ class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenH
             rol TEXT NOT NULL CHECK(rol IN ('administrador','monitoreado','familiar')),
             activo INTEGER NOT NULL CHECK(activo IN (0,1)),
             sal TEXT NOT NULL, resumen TEXT NOT NULL, vueltas INTEGER NOT NULL,
-            equipo TEXT)""")
-        base.execSQL("CREATE TABLE intentos (numero INTEGER PRIMARY KEY CHECK(numero=1), fallos INTEGER NOT NULL, bloqueo INTEGER NOT NULL, nivel INTEGER NOT NULL DEFAULT 0)")
-        base.execSQL("INSERT INTO intentos (numero,fallos,bloqueo,nivel) VALUES (1,0,0,0)")
+            equipo TEXT,
+            fallos INTEGER NOT NULL DEFAULT 0 CHECK(fallos BETWEEN 0 AND 3),
+            recuperacion TEXT)""")
     }
 
     override fun onUpgrade(base: SQLiteDatabase, anterior: Int, nueva: Int) {
-        if (anterior == 1 && nueva == 2) {
-            base.execSQL("ALTER TABLE intentos ADD COLUMN nivel INTEGER NOT NULL DEFAULT 0")
-        } else {
-            error("Falta definir la migración de la base de datos. No se borraron las cuentas.")
+        check(anterior in 1..2 && nueva == 3) {
+            "Falta definir la migración de la base de datos. No se borraron las cuentas."
         }
+        base.execSQL("ALTER TABLE usuarios ADD COLUMN fallos INTEGER NOT NULL DEFAULT 0 CHECK(fallos BETWEEN 0 AND 3)")
+        base.execSQL("ALTER TABLE usuarios ADD COLUMN recuperacion TEXT")
+        // El contador anterior era global y no se puede atribuir a ninguna cuenta.
+        base.execSQL("DROP TABLE intentos")
     }
 
     @Synchronized
@@ -83,9 +88,13 @@ class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenH
 
     private fun valores(nombre: String, rol: String, activo: Boolean, clave: ResumenClave?) = ContentValues().apply {
         put("nombre", nombre); put("rol", rol); put("activo", if (activo) 1 else 0)
-        if (clave != null) {
-            put("sal", clave.sal); put("resumen", clave.resumen); put("vueltas", clave.vueltas)
-        }
+        if (clave != null) ponerResumen(clave)
+    }
+
+    private fun ContentValues.ponerResumen(clave: ResumenClave) {
+        put("sal", clave.sal)
+        put("resumen", clave.resumen)
+        put("vueltas", clave.vueltas)
     }
 
     @Synchronized
@@ -93,53 +102,69 @@ class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenH
         val base = writableDatabase
         base.beginTransaction()
         try {
-            val ahora = System.currentTimeMillis()
-            var fallos = 0
-            var bloqueo = 0L
-            var nivel = 0
-            base.rawQuery("SELECT fallos,bloqueo,nivel FROM intentos WHERE numero=1", null).use {
-                check(it.moveToFirst()) { "No se pudo leer el control de acceso" }
-                fallos = it.getInt(0)
-                bloqueo = it.getLong(1)
-                nivel = it.getInt(2)
-                check(ahora >= bloqueo) {
-                    val minutos = ((bloqueo - ahora + 59_999L) / 60_000L).coerceAtLeast(1)
-                    "Demasiados intentos. Espera ${if (minutos == 1L) "un minuto" else "$minutos minutos"} antes de volver a entrar."
-                }
-            }
-            var usuario: Usuario? = null
-            var correcto = false
-            base.rawQuery("SELECT numero,nombre,rol,activo,sal,resumen,vueltas FROM usuarios WHERE nombre=?",
-                arrayOf(nombre.trim().lowercase(Locale.ROOT))).use {
-                if (it.moveToFirst()) {
-                    val actual = leerUsuario(it)
-                    usuario = actual
-                    correcto = Seguridad.comprobarClave(clave, it.getString(4), it.getString(5), it.getInt(6)) && actual.activo
-                } else {
-                    // Mismo trabajo de derivación aunque no exista el nombre.
+            val cuenta = base.rawQuery(
+                "SELECT numero,nombre,rol,activo,sal,resumen,vueltas,fallos FROM usuarios WHERE nombre=?",
+                arrayOf(nombre.trim().lowercase(Locale.ROOT))
+            ).use { fila ->
+                if (!fila.moveToFirst()) {
+                    // Mantener el trabajo de derivación para nombres inexistentes.
                     Seguridad.comprobarClave(clave, "AAAAAAAAAAAAAAAAAAAAAA==",
                         "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 600000)
+                    error("Usuario o contraseña incorrectos, o cuenta deshabilitada")
                 }
+                val usuario = leerUsuario(fila)
+                val fallos = fila.getInt(7)
+                val correcta = Seguridad.comprobarClave(clave, fila.getString(4), fila.getString(5), fila.getInt(6))
+                check(usuario.activo) { "Usuario o contraseña incorrectos, o cuenta deshabilitada" }
+                Triple(usuario, fallos, correcta)
             }
-            if (!correcto) {
-                val cantidad = fallos + 1
-                val bloquear = cantidad >= 3
-                val duracion = if (nivel == 0) 60_000L else 300_000L
-                base.update("intentos", ContentValues().apply {
-                    put("fallos", if (bloquear) 0 else cantidad)
-                    put("bloqueo", if (bloquear) ahora + duracion else 0)
-                    put("nivel", if (bloquear) 1 else nivel)
-                }, "numero=1", null)
-                // Confirmar el contador incluso cuando el inicio de sesión falla.
-                base.setTransactionSuccessful()
-                error("Usuario o contraseña incorrectos, o cuenta deshabilitada")
-            }
-            base.execSQL("UPDATE intentos SET fallos=0,bloqueo=0,nivel=0 WHERE numero=1")
+            val (usuario, fallos, correcta) = cuenta
+            check(fallos < 3) { "Cuenta bloqueada. Usa tu código de recuperación o contacta al administrador." }
+            val nuevosFallos = if (correcta) 0 else fallos + 1
+            base.update("usuarios", ContentValues().apply { put("fallos", nuevosFallos) },
+                "numero=?", arrayOf(usuario.numero.toString()))
+            // Confirmar el contador incluso cuando el inicio de sesión falla.
             base.setTransactionSuccessful()
-            return checkNotNull(usuario)
+            check(correcta) {
+                if (nuevosFallos == 3) "Cuenta bloqueada. Usa tu código de recuperación o contacta al administrador."
+                else "Usuario o contraseña incorrectos, o cuenta deshabilitada"
+            }
+            return usuario
         } finally {
             base.endTransaction()
         }
+    }
+
+    private fun resumenRecuperacion(codigo: String): String {
+        val resumen = MessageDigest.getInstance("SHA-256").digest(codigo.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(resumen, Base64.NO_WRAP)
+    }
+
+    @Synchronized
+    fun generarRecuperacion(numero: Long): String {
+        comprobarUsuario(numero)
+        val aleatorio = ByteArray(24).also { SecureRandom().nextBytes(it) }
+        val codigo = Base64.encodeToString(aleatorio, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        val actualizado = writableDatabase.update("usuarios", ContentValues().apply {
+            put("recuperacion", resumenRecuperacion(codigo))
+        }, "numero=? AND activo=1 AND fallos<3", arrayOf(numero.toString()))
+        check(actualizado == 1) { "No se pudo generar el código para esta cuenta" }
+        return codigo
+    }
+
+    @Synchronized
+    fun recuperarCuenta(nombre: String, codigo: String, claveNueva: String) {
+        val limpio = nombreValido(nombre)
+        val token = codigo.trim()
+        require(token.matches(Regex("[A-Za-z0-9_-]{32}"))) { "Revisa el código de recuperación" }
+        val resumenCodigo = resumenRecuperacion(token)
+        val resumen = Seguridad.crearResumen(claveNueva)
+        val actualizado = writableDatabase.update("usuarios", ContentValues().apply {
+            ponerResumen(resumen)
+            put("fallos", 0)
+            putNull("recuperacion")
+        }, "nombre=? AND activo=1 AND recuperacion=?", arrayOf(limpio, resumenCodigo))
+        check(actualizado == 1) { "Código inválido, usado o cuenta deshabilitada" }
     }
 
     @Synchronized
@@ -171,6 +196,10 @@ class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenH
         else {
             // Al cambiar permisos se retira el vínculo previo con el ESP.
             if (previa.rol != rol || !activo) datos.putNull("equipo")
+            if (resumen != null) {
+                datos.put("fallos", 0)
+                datos.putNull("recuperacion")
+            }
             writableDatabase.update("usuarios", datos, "numero=?", arrayOf(previa.numero.toString()))
         }
     }

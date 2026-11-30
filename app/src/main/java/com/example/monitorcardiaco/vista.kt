@@ -1,6 +1,7 @@
 package com.example.monitorcardiaco
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
@@ -8,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
-import java.io.File
 import com.google.firebase.firestore.ListenerRegistration
 
 data class EstadoPantalla(
@@ -29,6 +29,7 @@ data class EstadoPantalla(
 
 class Vista(app: Application) : AndroidViewModel(app) {
     private val base = BaseDatos(app)
+    private val historial = HistorialPulso(app.filesDir)
     private val compartir = CompartirDatos(app)
     private val interno = MutableStateFlow(EstadoPantalla())
     val estado = interno.asStateFlow()
@@ -71,6 +72,23 @@ class Vista(app: Application) : AndroidViewModel(app) {
             interno.update { it.copy(usuario = usuario, usuarios = lista, datos = null, errorConexion = "") }
             actualizarFirebase(usuario)
             "Sesión local iniciada. La conexión al ESP es independiente."
+        }
+    }
+
+    fun generarRecuperacion(mostrarCodigo: (String) -> Unit) {
+        val usuario = interno.value.usuario ?: return
+        ejecutar {
+            val codigo = withContext(Dispatchers.IO) { base.generarRecuperacion(usuario.numero) }
+            mostrarCodigo(codigo)
+            "Código generado. Cualquier código anterior quedó invalidado."
+        }
+    }
+
+    fun recuperarCuenta(nombre: String, codigo: String, clave: String, repetida: String) {
+        ejecutar {
+            require(clave == repetida) { "Las contraseñas no coinciden" }
+            withContext(Dispatchers.IO) { base.recuperarCuenta(nombre, codigo, clave) }
+            "Contraseña actualizada. Ya puedes iniciar sesión."
         }
     }
 
@@ -192,7 +210,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
                     interno.update { it.copy(datos = datos, conectado = true, errorConexion = "") }
                     if (usuario.rol == "monitoreado" && datos.getBoolean("signal")) {
                         try {
-                            withContext(Dispatchers.IO) { guardarRegistro(usuario.numero, datos.getInt("bpm")) }
+                            guardarRegistro(usuario.numero, datos)
                         } catch (e: CancellationException) { throw e
                         } catch (_: Exception) { avisar("Hay medición, pero no se pudo guardar el registro cifrado") }
                         if (System.currentTimeMillis() - ultimoRegistroCompartido >= 10000) {
@@ -224,14 +242,28 @@ class Vista(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun guardarRegistro(numero: Long, bpm: Int) {
+    private suspend fun guardarRegistro(numero: Long, datos: JSONObject) {
         val ahora = System.currentTimeMillis()
-        if (ahora - ultimoRegistro < 10000) return
-        val archivo = File(getApplication<Application>().filesDir, "bpm-$numero.cifrado")
-        val lineas = if (archivo.exists()) archivo.readLines().takeLast(999) else emptyList()
-        val lectura = Seguridad.cifrar("$ahora,$bpm", numero)
-        archivo.writeText((lineas + lectura).joinToString("\n") + "\n")
-        ultimoRegistro = ahora
+        val instante = SystemClock.elapsedRealtime()
+        if (ultimoRegistro != 0L && instante - ultimoRegistro < 10000) return
+        val bpm = datos.getInt("bpm")
+        if (bpm <= 0) return
+        val medicion = MedicionPulso(ahora, bpm, estadoPulso(datos, bpm))
+        withContext(Dispatchers.IO) { historial.guardar(numero, medicion) }
+        ultimoRegistro = instante
+    }
+
+    internal fun abrirHistorial(mostrar: (ResumenHistorialPulso) -> Unit) {
+        val usuario = interno.value.usuario ?: return
+        if (usuario.rol != "monitoreado") return
+        ejecutar {
+            val registros = withContext(Dispatchers.IO) {
+                check(base.comprobarUsuario(usuario.numero).rol == "monitoreado") { "Acceso denegado" }
+                historial.leer(usuario.numero)
+            }
+            if (interno.value.usuario?.numero == usuario.numero) mostrar(registros)
+            ""
+        }
     }
 
     fun detenerConsulta() { visible = false; consulta?.cancel(); consulta = null }
