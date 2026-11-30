@@ -1,5 +1,14 @@
 // Arduino IDE: NodeMCU 1.0 (ESP-12E Module) y ArduinoJson 7.
 // XD-58D: VCC a 3V3, GND a GND y señal a A0 (verifica el rango de A0 de tu placa).
+// =================== AJUSTES QUE PUEDES CAMBIAR ===================
+// true: configurar HC-05 con comandos AT; false: funcionamiento normal.
+// Para modo AT, inicia el HC-05 con KEY/EN activo segun el modulo.
+constexpr bool MODO_AT = false;
+constexpr unsigned long VELOCIDAD_USB = 115200;
+constexpr unsigned long VELOCIDAD_AT = 38400;
+constexpr unsigned long VELOCIDAD_DATOS = 9600;
+// Edita los tokens en CUENTAS y calibra el sensor si es necesario.
+// ================================================================
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <SoftwareSerial.h>
@@ -302,12 +311,23 @@ void atenderBluetooth() {
 }
 
 void setup() {
-  Serial.begin(115200);
-  bluetooth.begin(9600);
+  Serial.begin(VELOCIDAD_USB);
+  bluetooth.begin(MODO_AT ? VELOCIDAD_AT : VELOCIDAD_DATOS);
+  if (MODO_AT) {
+    Serial.println(F("Modo AT: 115200 USB, 38400 HC-05; ambos NL y CR."));
+    Serial.println(F("Comandos: AT, AT+PSWD?, AT+PSWD=6382, AT+UART=9600,0,0."));
+    return;
+  }
   Serial.println(F("CardioMonitor: UART del HC-05 a 9600 baudios."));
 }
 
 void loop() {
+  if (MODO_AT) {
+    while (Serial.available()) bluetooth.write((uint8_t) Serial.read());
+    while (bluetooth.available()) Serial.write((uint8_t) bluetooth.read());
+    yield();
+    return;
+  }
   static uint32_t ultimoInforme = 0;
   const uint32_t ahora = millis();
   tomarMuestra(ahora);
