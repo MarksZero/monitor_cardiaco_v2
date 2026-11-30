@@ -83,13 +83,20 @@ class CompartirDatos(private val contexto: Context) {
 
     suspend fun crearCodigo(numeroLocal: Long): String {
         checkNotNull(usuarioActual()) { "Inicia sesión en Cuenta Firebase primero." }
-        val almacen = AlmacenCompartido(contexto, numeroLocal)
-        val clave = almacen.leerClavePropia() ?: ByteArray(32).also {
-            SecureRandom().nextBytes(it)
-            almacen.guardarClavePropia(it)
-        }
         val codigo = CodigoVinculacion.generar()
-        val envoltura = CodigoVinculacion.envolver(clave, codigo)
+        val envoltura = try {
+            val almacen = AlmacenCompartido(contexto, numeroLocal)
+            val clave = almacen.leerClavePropia() ?: ByteArray(32).also {
+                SecureRandom().nextBytes(it)
+                almacen.guardarClavePropia(it)
+            }
+            CodigoVinculacion.envolver(clave, codigo)
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "El teléfono no pudo preparar la clave de la invitación: ${error.message.orEmpty().ifBlank { error.javaClass.simpleName }}",
+                error
+            )
+        }
         val resultado = llamarVinculacion("crearCodigoVinculacion", mapOf("code" to codigo, "wrappedKey" to envoltura))
         check(resultado["inviteId"] is String) { "Firebase no confirmó la invitación. Intenta de nuevo." }
         return codigo
@@ -185,10 +192,14 @@ class CompartirDatos(private val contexto: Context) {
         val (codigo, respuesta) = if (primero.first == 401) enviar(token(true)) else primero
         val fallo = respuesta?.optJSONObject("error")
         if (codigo == 401) error("Functions rechazó la sesión de Firebase. Cierra la sesión y vuelve a ingresar.")
-        if (fallo != null) error(fallo.optString("message").ifBlank { "Functions devolvió HTTP $codigo en $host:5001." })
+        if (fallo != null) {
+            val estado = fallo.optString("status").ifBlank { "error" }
+            val mensaje = fallo.optString("message").ifBlank { "Sin detalle." }
+            error("Functions · $nombre · HTTP $codigo ($estado): $mensaje")
+        }
         check(codigo in 200..299) { "Functions devolvió HTTP $codigo en $url. Verifica el proyecto y la ruta del emulador." }
         val resultado = respuesta?.optJSONObject("result") ?: respuesta?.optJSONObject("data")
-            ?: error("Firebase devolvió una respuesta de vinculación inválida.")
+            ?: error("Functions · $nombre · HTTP $codigo: la respuesta no contiene el resultado esperado.")
         return resultado.keys().asSequence().associateWith { resultado.get(it) }
     }
 

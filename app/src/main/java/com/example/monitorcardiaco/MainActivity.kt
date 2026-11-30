@@ -448,6 +448,9 @@ class MainActivity : ComponentActivity() {
 
     private fun mostrarCompartir(usuario: Usuario) {
         menu("Cuenta Firebase") {
+            if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) {
+                texto("Demo ${BuildConfig.VERSION_NAME} · Firebase local ${BuildConfig.FIREBASE_DEMO_HOST}")
+            }
             estadoCompartir = texto("Firebase: sin sesión")
             val correo = campo("Correo de Firebase")
             val clave = campo("Contraseña de Firebase", true)
@@ -463,6 +466,7 @@ class MainActivity : ComponentActivity() {
         }
         if (usuario.rol == "usuario") {
             menu("Vincular con un monitor") {
+                if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) texto("Versión ${BuildConfig.VERSION_NAME}")
                 texto("Envía el código al monitor. Vence en 10 minutos y solo se puede usar una vez.")
                 boton("Generar código") {
                     ViewCompat.getWindowInsetsController(caja)?.hide(WindowInsetsCompat.Type.ime())

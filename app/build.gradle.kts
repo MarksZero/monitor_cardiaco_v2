@@ -37,7 +37,7 @@ android {
         create("demo") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".demo"
-            versionNameSuffix = "-demo"
+            versionNameSuffix = "-demo.2"
             matchingFallbacks += "debug"
             val ip = hostFirebaseDemo.get()
             require(hostPrivado(ip)) { "firebaseDemoHost debe ser una dirección IPv4 privada." }
