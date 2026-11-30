@@ -31,6 +31,7 @@ data class EstadoPantalla(
 
 class Vista(app: Application) : AndroidViewModel(app) {
     private val base = BaseDatos(app)
+    private val bluetooth = ConexionBluetooth(app)
     private val historial = HistorialPulso(app.filesDir)
     private val compartir = CompartirDatos(app)
     private val interno = MutableStateFlow(EstadoPantalla())
@@ -173,6 +174,24 @@ class Vista(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun peticionEquipo(equipo: Sesion, ruta: String, cuerpo: JSONObject? = null): JSONObject =
+        if (macBluetoothValida(equipo.ip)) bluetooth.peticion(equipo, ruta, cuerpo)
+        else Conexion(equipo).peticion(ruta, cuerpo)
+
+    suspend fun usaBluetooth(): Boolean? {
+        val usuario = interno.value.usuario ?: return null
+        return try {
+            withContext(Dispatchers.IO) {
+                macBluetoothValida(base.leerEquipo(usuario.numero).ip)
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            avisar(error.message ?: "Revisa la configuración de conexión al ESP.")
+            null
+        }
+    }
+
     fun conectar() {
         if (interno.value.usuario == null) return
         consultar = true
@@ -189,7 +208,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
                     val datos = withContext(Dispatchers.IO) {
                         val actual = base.comprobarUsuario(usuario.numero)
                         check(actual.rol == usuario.rol) { "El rol cambió; vuelve a iniciar sesión" }
-                        val respuesta = Conexion(base.leerEquipo(usuario.numero)).peticion("/status")
+                        val respuesta = peticionEquipo(base.leerEquipo(usuario.numero), "/status")
                         check(respuesta.getString("role") == rolDelEquipo(actual.rol)) {
                             "El rol del ESP no coincide con la cuenta local. Revisa la configuración."
                         }
@@ -271,11 +290,17 @@ class Vista(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun detenerConsulta() { visible = false; consulta?.cancel(); consulta = null }
+    fun detenerConsulta() {
+        visible = false
+        consulta?.cancel()
+        consulta = null
+        bluetooth.cerrar()
+    }
 
     fun desconectar() {
         consultar = false
         consulta?.cancel(); consulta = null
+        bluetooth.cerrar()
         interno.update { it.copy(conectado = false, datos = null, errorConexion = "") }
     }
 
@@ -294,7 +319,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
             require(bajo in 30..150 && alto in 60..220 && bajo < alto) { "Umbrales inválidos" }
             withContext(Dispatchers.IO) {
                 check(base.comprobarUsuario(usuario.numero).rol == "administrador") { "Acceso denegado" }
-                Conexion(base.leerEquipo(usuario.numero)).peticion("/config", JSONObject().put("low", bajo).put("high", alto))
+                peticionEquipo(base.leerEquipo(usuario.numero), "/config", JSONObject().put("low", bajo).put("high", alto))
             }
             "Umbrales guardados en el ESP"
         }
@@ -312,7 +337,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
             val cuerpo = JSONObject().put("kind", "manual")
             if (ubicacion != null) cuerpo.put("lat", ubicacion.latitude).put("lon", ubicacion.longitude).put("accuracy", ubicacion.accuracy.toDouble())
             avisar("Enviando SOS…")
-            withContext(Dispatchers.IO) { Conexion(equipo).peticion("/alert", cuerpo) }
+            withContext(Dispatchers.IO) { peticionEquipo(equipo, "/alert", cuerpo) }
             val ubicacionMensaje = if (ubicacion == null) "sin ubicación" else "con ubicación"
             val uid = compartir.usuarioActualSiConfigurado()
             val clave = compartir.clavePropia(usuario.numero)

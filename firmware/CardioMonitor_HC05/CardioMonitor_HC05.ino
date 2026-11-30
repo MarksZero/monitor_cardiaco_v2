@@ -1,0 +1,320 @@
+// Arduino IDE: NodeMCU 1.0 (ESP-12E Module) y ArduinoJson 7.
+// XD-58D: VCC a 3V3, GND a GND y señal a A0 (verifica el rango de A0 de tu placa).
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <SoftwareSerial.h>
+#include <math.h>
+
+// Coloca un token hexadecimal distinto de 64 caracteres en cada cuenta que uses.
+// Las cuentas con token vacío están deshabilitadas.
+struct Cuenta {
+  const char* nombre;
+  const char* token;
+  const char* rol;
+};
+
+const Cuenta CUENTAS[] = {
+    {"esp_admin", "", "admin"},
+    {"esp_usuario", "", "patient"},
+    {"esp_monitor", "", "family"},
+};
+
+constexpr uint8_t PIN_PULSO = A0;
+constexpr uint32_t MUESTRA_MS = 10;
+constexpr uint32_t SIN_PULSO_MS = 2500;
+constexpr uint32_t TIEMPO_ALERTA_MS = 60000;
+constexpr int AMPLITUD_MINIMA = 10;  // Ajustable según el sensor y el contacto.
+constexpr bool INVERTIR_SENAL = false;
+
+constexpr uint8_t PIN_BT_RX = D5;  // GPIO14 recibe del TXD del HC-05.
+constexpr uint8_t PIN_BT_TX = D6;  // GPIO12 envía al RXD del HC-05.
+SoftwareSerial bluetooth(PIN_BT_RX, PIN_BT_TX);
+JsonDocument solicitud;
+char trama[512];
+size_t longitudTrama = 0;
+bool tramaExcedida = false;
+
+uint32_t ultimaMuestra = 0;
+uint32_t ultimoPico = 0;
+bool filtroIniciado = false;
+bool hayPicoAnterior = false;
+bool detectorArmado = true;
+float nivelBase = 0;
+float envolvente = 0;
+uint16_t intervalos[4] = {};
+uint8_t cantidad = 0;
+uint8_t siguiente = 0;
+int bpm = 0;
+int umbralBajo = 50;
+int umbralAlto = 120;
+uint8_t fueraDeRango = 0;
+bool alertaAutomaticaActiva = false;
+
+struct Alerta {
+  const char* tipo = nullptr;
+  uint32_t momento = 0;
+  bool ubicacion = false;
+  double lat = 0;
+  double lon = 0;
+  double precision = 0;
+} alerta;
+
+void iniciarAlerta(const char* tipo, uint32_t ahora) {
+  alerta = Alerta{};
+  alerta.tipo = tipo;
+  alerta.momento = ahora;
+}
+
+void registrarIntervalo(uint32_t intervalo, uint32_t ahora) {
+  if (cantidad > 0) {
+    const uint8_t anterior = (siguiente + 3) % 4;
+    const uint32_t referencia = intervalos[anterior];
+    const uint32_t diferencia = intervalo > referencia
+        ? intervalo - referencia
+        : referencia - intervalo;
+    if (diferencia > referencia / 3) {
+      cantidad = siguiente = 0;
+      bpm = 0;
+      fueraDeRango = 0;
+    }
+  }
+
+  intervalos[siguiente] = intervalo;
+  siguiente = (siguiente + 1) % 4;
+  if (cantidad < 4) ++cantidad;
+  if (cantidad < 3) return;
+
+  uint32_t suma = 0;
+  for (uint8_t i = 0; i < cantidad; ++i) suma += intervalos[i];
+  bpm = static_cast<int>((60000UL * cantidad + suma / 2) / suma);
+
+  if (bpm >= umbralBajo && bpm <= umbralAlto) {
+    fueraDeRango = 0;
+    alertaAutomaticaActiva = false;
+    return;
+  }
+  if (fueraDeRango < 3) ++fueraDeRango;
+  const bool sosReciente = alerta.tipo && strcmp(alerta.tipo, "manual") == 0 &&
+      ahora - alerta.momento < TIEMPO_ALERTA_MS;
+  if (fueraDeRango == 3 && !alertaAutomaticaActiva && !sosReciente) {
+    iniciarAlerta(bpm < umbralBajo ? "low" : "high", ahora);
+    alertaAutomaticaActiva = true;
+  }
+}
+
+void tomarMuestra(uint32_t ahora) {
+  if (ahora - ultimaMuestra < MUESTRA_MS) return;
+  ultimaMuestra = ahora;
+
+  if (hayPicoAnterior && ahora - ultimoPico >= SIN_PULSO_MS) {
+    cantidad = siguiente = 0;
+    hayPicoAnterior = false;
+    bpm = 0;
+    fueraDeRango = 0;
+    alertaAutomaticaActiva = false;
+  }
+
+  const float lectura = analogRead(PIN_PULSO);
+  if (!filtroIniciado) {
+    nivelBase = lectura;
+    filtroIniciado = true;
+    return;
+  }
+  nivelBase += (lectura - nivelBase) * 0.02f;
+  const float desviacion = INVERTIR_SENAL ? nivelBase - lectura : lectura - nivelBase;
+  envolvente = max(fabsf(desviacion), envolvente * 0.995f);
+  const float umbral = max(static_cast<float>(AMPLITUD_MINIMA), envolvente * 0.55f);
+
+  if (desviacion <= umbral * 0.35f) detectorArmado = true;
+  if (!detectorArmado || desviacion < umbral) return;
+  detectorArmado = false;
+
+  const uint32_t intervalo = ahora - ultimoPico;
+  if (hayPicoAnterior && intervalo < 260) return;
+  if (hayPicoAnterior && intervalo <= 2000) {
+    registrarIntervalo(intervalo, ahora);
+  } else {
+    cantidad = siguiente = 0;
+    bpm = 0;
+    fueraDeRango = 0;
+  }
+  ultimoPico = ahora;
+  hayPicoAnterior = true;
+}
+
+void responder(int codigo, const JsonDocument& doc) {
+  JsonDocument respuesta;
+  respuesta["code"] = codigo;
+  respuesta["body"] = doc.as<JsonVariantConst>();
+  String texto;
+  serializeJson(respuesta, texto);
+  bluetooth.println(texto);
+}
+
+void errorHttp(int codigo, const char* mensaje) {
+  JsonDocument doc;
+  doc["error"] = mensaje;
+  responder(codigo, doc);
+}
+
+const Cuenta* autenticar(const char* rolRequerido) {
+  const char* usuario = solicitud["user"] | "";
+  const char* token = solicitud["token"] | "";
+  if (strlen(token) != 64) {
+    errorHttp(401, "credenciales_invalidas");
+    return nullptr;
+  }
+
+  for (const Cuenta& cuenta : CUENTAS) {
+    if (strcmp(usuario, cuenta.nombre) != 0 || strlen(cuenta.token) != 64 ||
+        strspn(cuenta.token, "0123456789abcdefABCDEF") != 64) {
+      continue;
+    }
+    uint8_t diferencia = 0;
+    for (size_t i = 0; i < 64; ++i) {
+      diferencia |= token[i] ^ cuenta.token[i];
+    }
+    if (diferencia != 0) break;
+    if (rolRequerido && strcmp(cuenta.rol, rolRequerido) != 0) {
+      errorHttp(403, "rol_sin_permiso");
+      return nullptr;
+    }
+    return &cuenta;
+  }
+  errorHttp(401, "credenciales_invalidas");
+  return nullptr;
+}
+
+bool leerJson(JsonDocument& doc) {
+  const JsonObjectConst cuerpo = solicitud["body"].as<JsonObjectConst>();
+  if (cuerpo.isNull()) {
+    errorHttp(400, "json_invalido");
+    return false;
+  }
+  return doc.set(cuerpo);
+}
+
+void consultarEstado() {
+  const Cuenta* cuenta = autenticar(nullptr);
+  if (!cuenta) return;
+
+  const uint32_t ahora = millis();
+  JsonDocument doc;
+  doc["role"] = cuenta->rol;
+  doc["signal"] = bpm > 0;
+  doc["bpm"] = bpm;
+  doc["uptime"] = ahora;
+  if (alerta.tipo && ahora - alerta.momento < TIEMPO_ALERTA_MS) {
+    JsonObject datos = doc["alert"].to<JsonObject>();
+    datos["kind"] = alerta.tipo;
+    datos["uptime"] = alerta.momento;
+    if (alerta.ubicacion) {
+      datos["lat"] = alerta.lat;
+      datos["lon"] = alerta.lon;
+      datos["accuracy"] = alerta.precision;
+    }
+  }
+  responder(200, doc);
+}
+
+void guardarUmbrales() {
+  if (!autenticar("admin")) return;
+  JsonDocument doc;
+  if (!leerJson(doc)) return;
+  const int bajo = doc["low"] | 0;
+  const int alto = doc["high"] | 0;
+  if (!doc["low"].is<int>() || !doc["high"].is<int>() ||
+      bajo < 30 || bajo > 150 || alto < 60 || alto > 220 || bajo >= alto) {
+    errorHttp(400, "umbrales_invalidos");
+    return;
+  }
+  umbralBajo = bajo;
+  umbralAlto = alto;
+  fueraDeRango = 0;
+  alertaAutomaticaActiva = false;
+  JsonDocument resultado;
+  resultado["ok"] = true;
+  responder(200, resultado);
+}
+
+void recibirSos() {
+  if (!autenticar("patient")) return;
+  JsonDocument doc;
+  if (!leerJson(doc)) return;
+  if (strcmp(doc["kind"] | "", "manual") != 0) {
+    errorHttp(400, "tipo_de_alerta_invalido");
+    return;
+  }
+
+  const bool incluyeUbicacion = doc["lat"].is<JsonVariantConst>() || doc["lon"].is<JsonVariantConst>() ||
+      doc["accuracy"].is<JsonVariantConst>();
+  const double lat = doc["lat"] | static_cast<double>(NAN);
+  const double lon = doc["lon"] | static_cast<double>(NAN);
+  const double precision = doc["accuracy"] | static_cast<double>(NAN);
+  if (incluyeUbicacion &&
+      (!isfinite(lat) || lat < -90 || lat > 90 ||
+       !isfinite(lon) || lon < -180 || lon > 180 ||
+       !isfinite(precision) || precision < 0)) {
+    errorHttp(400, "ubicacion_invalida");
+    return;
+  }
+
+  iniciarAlerta("manual", millis());
+  if (incluyeUbicacion) {
+    alerta.ubicacion = true;
+    alerta.lat = lat;
+    alerta.lon = lon;
+    alerta.precision = precision;
+  }
+  JsonDocument resultado;
+  resultado["ok"] = true;
+  responder(200, resultado);
+}
+
+void procesarTrama() {
+  if (tramaExcedida) {
+    errorHttp(413, "solicitud_demasiado_grande");
+    return;
+  }
+  if (deserializeJson(solicitud, trama, longitudTrama) || !solicitud.is<JsonObject>()) {
+    errorHttp(400, "json_invalido");
+    return;
+  }
+  const char* ruta = solicitud["path"] | "";
+  if (strcmp(ruta, "/status") == 0) consultarEstado();
+  else if (strcmp(ruta, "/config") == 0) guardarUmbrales();
+  else if (strcmp(ruta, "/alert") == 0) recibirSos();
+  else errorHttp(404, "ruta_no_encontrada");
+}
+
+void atenderBluetooth() {
+  while (bluetooth.available()) {
+    const int octeto = bluetooth.read();
+    if (octeto == '\n') {
+      if (longitudTrama > 0 || tramaExcedida) procesarTrama();
+      longitudTrama = 0;
+      tramaExcedida = false;
+    } else if (octeto >= 0 && octeto != '\r') {
+      if (longitudTrama < sizeof(trama)) trama[longitudTrama++] = static_cast<char>(octeto);
+      else tramaExcedida = true;
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  bluetooth.begin(9600);
+  Serial.println(F("CardioMonitor: UART del HC-05 a 9600 baudios."));
+}
+
+void loop() {
+  static uint32_t ultimoInforme = 0;
+  const uint32_t ahora = millis();
+  tomarMuestra(ahora);
+  atenderBluetooth();
+  if (ahora - ultimoInforme >= 2000) {
+    ultimoInforme = ahora;
+    Serial.printf("BPM: %d | amplitud: %.1f\n", bpm, envolvente);
+  }
+  yield();
+}

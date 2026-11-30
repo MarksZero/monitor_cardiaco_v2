@@ -2,6 +2,7 @@ package com.example.monitorcardiaco
 
 import android.Manifest
 import android.app.AlertDialog
+import android.bluetooth.BluetoothManager
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -53,9 +54,26 @@ class MainActivity : ComponentActivity() {
     private var pantalla = ""
     private val botones = mutableListOf<Button>()
 
-    private val permisoRed = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) modelo.conectar() else modelo.avisar("Concede acceso a la red local para consultar el ESP")
+    private var accionBluetoothPendiente: (() -> Unit)? = null
+    private val permisoBluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { concedido ->
+        val accion = accionBluetoothPendiente
+        accionBluetoothPendiente = null
+        if (concedido) accion?.invoke() else modelo.avisar("Concede el permiso de dispositivos cercanos.")
     }
+
+    private fun conPermisoBluetooth(accion: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        ) {
+            accionBluetoothPendiente = accion
+            permisoBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else accion()
+    }
+
+    private val permisoRed = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) modelo.conectar() else modelo.avisar("Concede acceso a la red local para consultar el ESP.")
+    }
+
     private val permisoFirebaseDemo = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (!it) modelo.avisar("Concede acceso a la red local para conectar Firebase de la demo.")
     }
@@ -256,9 +274,18 @@ class MainActivity : ComponentActivity() {
         menu("Conexión con el equipo") {
             if (usuario.rol != "usuario") mostrarTarjetaPulso()
             boton("Conectar / probar ESP") {
-                if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED)
-                    permisoRed.launch("android.permission.ACCESS_LOCAL_NETWORK")
-                else modelo.conectar()
+                lifecycleScope.launch {
+                    when (modelo.usaBluetooth()) {
+                        true -> conPermisoBluetooth { modelo.conectar() }
+                        false -> {
+                            if (Build.VERSION.SDK_INT >= 37 &&
+                                checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
+                            ) permisoRed.launch("android.permission.ACCESS_LOCAL_NETWORK")
+                            else modelo.conectar()
+                        }
+                        null -> Unit
+                    }
+                }
             }
             boton("Desconectar ESP") { modelo.desconectar() }
             informe = texto("")
@@ -501,10 +528,29 @@ class MainActivity : ComponentActivity() {
         texto("Para desbloquear otra cuenta, asígnale una contraseña nueva y guarda. Genera tu código de recuperación antes de cerrar sesión.")
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun elegirEquipoBluetooth(campo: EditText) {
+        val adaptador = getSystemService(BluetoothManager::class.java)?.adapter
+        if (adaptador?.isEnabled != true) {
+            modelo.avisar("Activa Bluetooth y empareja el HC-05 en Ajustes de Android.")
+            return
+        }
+        val equipos = adaptador.bondedDevices.sortedBy { it.name ?: it.address }
+        if (equipos.isEmpty()) {
+            modelo.avisar("Empareja el HC-05 primero en Ajustes de Android.")
+            return
+        }
+        val opciones = equipos.map { "${it.name ?: "Dispositivo"} · ${it.address}" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Dispositivos Bluetooth emparejados")
+            .setItems(opciones) { _, indice -> campo.setText(equipos[indice].address) }
+            .show()
+    }
+
     private fun mostrarAccesoEsp() {
         texto("Las credenciales deben existir previamente en un firmware con autenticación.")
         val destino = campo("Nombre de la cuenta local")
-        val ip = campo("IPv4 privada del ESP")
+        val ip = campo("Dirección Bluetooth o IPv4 del ESP")
+        boton("Elegir HC-05 emparejado") { conPermisoBluetooth { elegirEquipoBluetooth(ip) } }
         val usuarioEsp = campo("Usuario del ESP")
         val token = campo("Token del ESP: 64 caracteres hexadecimales", true)
         boton("Guardar conexión sin probar") {

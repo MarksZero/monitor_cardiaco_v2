@@ -38,4 +38,4 @@ Instala Android SDK 37 con Android Studio. El proyecto usa JDK 25 para Gradle. I
 3. Desde el Usuario, genera el código de vinculación. Cópialo y envíalo al Monitor. En el Monitor, pégalo y guarda el vínculo.
 4. Comprueba que el Usuario aparece en la lista del Monitor. Con el sensor conectado al Usuario, genera una medición y comprueba que aparece en el historial.
 
-El emulador cubre el intercambio entre teléfonos. La medición depende del sensor y del firmware. La versión actual de `master` consulta el ESP8266 por HTTP en la red local. Para demostrar BPM reales, el equipo debe responder en `/status` con las credenciales configuradas en la app.
+Para conectar el sensor y el ESP8266 con el teléfono, sigue la [guía del HC-05](firmware/CONEXION_HC05.md).

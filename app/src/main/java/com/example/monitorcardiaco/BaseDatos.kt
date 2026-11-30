@@ -239,7 +239,7 @@ class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenH
     @Synchronized
     fun guardarEquipo(administrador: Long, nombre: String, ip: String, usuario: String, clave: String) {
         comprobarAdmin(administrador)
-        require(ipLocalValida(ip) && usuario.matches(REGEX_NOMBRE) && clave.matches(REGEX_CLAVE)) { "Revisa IP, usuario ESP y token de 64 caracteres" }
+        require((ipLocalValida(ip) || macBluetoothValida(ip)) && usuario.matches(REGEX_NOMBRE) && clave.matches(REGEX_CLAVE)) { "Revisa la dirección Bluetooth o IP, el usuario ESP y el token de 64 caracteres" }
         val limpio = nombreValido(nombre)
         val numero = readableDatabase.rawQuery("SELECT numero FROM usuarios WHERE nombre=? AND activo=1", arrayOf(limpio)).use {
             check(it.moveToFirst()) { "No existe esa cuenta local activa" }
