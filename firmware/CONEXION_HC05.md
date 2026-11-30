@@ -14,56 +14,30 @@ El teléfono del **Usuario** consulta el ESP8266 por Bluetooth Classic (SPP). El
 
 Comparte GND entre los tres componentes. Durante el uso normal deja KEY/EN y STATE sin conectar. El firmware usa el HC-05 en modo de datos a 9600 baudios.
 
-## Programar el PIN 6382 en Windows
+## Un solo sketch para configurar y utilizar el HC-05
 
-Desde la raíz del repositorio, con Arduino CLI instalado:
+Todo se encuentra en `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`. No necesitas cargar un segundo programa.
 
-~~~powershell
-$indice = 'https://arduino.esp8266.com/stable/package_esp8266com_index.json'
-arduino-cli core update-index --additional-urls $indice
-arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls $indice
-arduino-cli lib install 'ArduinoJson@7.4.2'
-arduino-cli board list
-$puerto = 'COM3' # Cambia esto por el puerto que aparezca en la lista.
-$placa = 'esp8266:esp8266:nodemcuv2'
-arduino-cli compile --upload --fqbn $placa --port $puerto .\firmware\Configurar_HC05
-~~~
+### Valores que puedes modificar al principio
 
-1. Desconecta la alimentación del HC-05. Si tiene pulsador de modo AT, mantenlo presionado al energizar el módulo. Si tu placa expone el pin KEY, usa el nivel alto de 3,3 V según su documentación. Mantén KEY alto durante la configuración si el firmware del módulo lo requiere. El parpadeo lento suele indicar modo AT.
-2. Abre el Monitor Serie de Arduino IDE en el puerto del NodeMCU. Selecciona **115200 baudios** y **Ambos NL y CR**. El puente usa **38400 baudios** hacia el HC-05.
-3. Envía estos comandos de a uno. Debe aparecer `OK` tras los comandos de escritura.
+- `MODO_AT`: `true` para configurar el HC-05; `false` para medir BPM.
+- `VELOCIDAD_USB`: 115200 para Monitor Serie.
+- `VELOCIDAD_AT`: 38400 habitual del modo AT completo.
+- `VELOCIDAD_DATOS`: 9600 para uso normal.
+- `CUENTAS`: completa localmente las credenciales de las cuentas habilitadas; no publiques credenciales reales.
+- `AMPLITUD_MINIMA` e `INVERTIR_SENAL`: ajustes de sensibilidad del XD-58D.
+- `PIN_BT_RX` y `PIN_BT_TX`: cambia estos pines solo si cambiaste el cableado.
 
-~~~text
-AT
-AT+PSWD?
-AT+PSWD=6382
-AT+PSWD?
-AT+UART=9600,0,0
-AT+UART?
-~~~
+### Primera configuración Bluetooth
 
-Si `AT+PSWD?` ya muestra `6382`, puedes saltarte la escritura del PIN. Si el módulo rechaza el formato sin comillas, prueba `AT+PSWD="6382"` y consulta el valor de nuevo. Mantén el modo esclavo (`AT+ROLE?` debe indicar `0`; usa `AT+ROLE=0` si indica otro valor). El PIN solo queda cambiado cuando el módulo devuelve `6382` en la consulta.
+1. Abre el sketch único con Arduino IDE, selecciona NodeMCU 1.0 (ESP-12E Module) e instala ArduinoJson 7.
+2. Cambia `MODO_AT = true`, carga el programa y enciende el HC-05 físicamente en modo AT usando KEY/EN según el módulo. El cambio de software no activa por sí solo el modo AT del HC-05.
+3. Abre Monitor Serie a 115200, con Ambos NL y CR, y envía `AT`. Debe contestar `OK`.
+4. Puedes consultar `AT+PSWD?`, definir `AT+PSWD=6382`, consultar de nuevo y usar `AT+UART=9600,0,0`. Algunos modelos requieren comillas en el comando de PIN.
+5. Apaga el HC-05 y sal del modo AT físico. Cambia `MODO_AT = false`; completa las credenciales necesarias en `CUENTAS` y vuelve a cargar EL MISMO sketch.
+6. En Android, empareja con el PIN definido y configura el acceso al ESP en CardioMonitor.
 
-4. Apaga el módulo, libera el pulsador o desconecta KEY y vuelve a energizarlo. Cierra el Monitor Serie antes de cargar el firmware definitivo. Si Android tenía un emparejamiento anterior, olvídalo y empareja de nuevo con **6382**.
-
-## Cargar el firmware definitivo
-
-En `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`, completa el token de `esp_usuario`. Si necesitas cambiar umbrales desde la app, completa `esp_admin` con un token diferente. Para generar un token de 64 caracteres hexadecimales en PowerShell, ejecuta estas líneas una vez por cuenta:
-
-~~~powershell
-$bytes = New-Object byte[] 32
-$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-[BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-~~~
-
-Carga el firmware tras guardar los tokens:
-
-~~~powershell
-arduino-cli compile --upload --fqbn $placa --port $puerto .\firmware\CardioMonitor_HC05
-~~~
-
-El PIN **6382** corresponde al emparejamiento de Android. En **Configurar acceso al ESP** se usa el token de 64 caracteres. El código de vinculación con el Monitor se genera en el teléfono del Usuario para cada invitación.
+Durante el monitoreo, el HC-05 funciona en modo datos a 9600 y el XD-58D se lee desde A0. El Monitor Serie funciona a 115200.
 
 ## Preparar la app y el firmware
 
