@@ -4,17 +4,24 @@ import android.content.Context
 import android.util.AtomicFile
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.FirebaseFunctionsException
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URL
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
@@ -91,13 +98,8 @@ class CompartirDatos(private val contexto: Context) {
     private suspend fun llamarVinculacion(nombre: String, datos: Map<String, Any>): Map<*, *> {
         val usuario = checkNotNull(autenticacion.currentUser) { "Inicia sesión en Cuenta Firebase primero." }
         val hostDemo = BuildConfig.FIREBASE_DEMO_HOST
-        val funcion = if (hostDemo.isEmpty()) {
-            funciones.getHttpsCallable(nombre)
-        } else {
-            funciones.getHttpsCallableFromUrl(
-                URL("http://$hostDemo:5001/demo-cardiomonitor/us-central1/$nombre")
-            )
-        }
+        if (hostDemo.isNotEmpty()) return llamarVinculacionLocal(hostDemo, usuario, nombre, datos)
+        val funcion = funciones.getHttpsCallable(nombre)
         funcion.setTimeout(12, TimeUnit.SECONDS)
         try {
             val respuesta = try {
@@ -120,29 +122,77 @@ class CompartirDatos(private val contexto: Context) {
                 FirebaseFunctionsException.Code.UNAUTHENTICATED -> error("Cierra la sesión de Firebase y vuelve a ingresar.")
                 FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
                 FirebaseFunctionsException.Code.UNAVAILABLE -> error(mensajeSinConexion())
-                FirebaseFunctionsException.Code.NOT_FOUND -> {
-                    val mensaje = error.message.orEmpty()
-                    if (hostDemo.isNotEmpty() && (nombre == "crearCodigoVinculacion" ||
-                            mensaje.isBlank() || mensaje == "NOT_FOUND")
-                    ) {
-                        error("No se encontró $nombre en $hostDemo:5001. Inicia Functions en el PC con el proyecto demo-cardiomonitor.")
-                    }
-                    throw error
-                }
-                FirebaseFunctionsException.Code.INTERNAL -> {
-                    if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) {
-                        error("Firebase local no pudo procesar el vínculo. Revisa el error de Functions en la terminal del PC.")
-                    }
-                    throw error
-                }
                 else -> throw error
             }
         }
     }
 
-    private fun mensajeSinConexion(): String =
-        if (BuildConfig.FIREBASE_DEMO_HOST.isEmpty()) "No se pudo conectar al servicio de vinculación de Firebase."
-        else "No se pudo conectar con Firebase local en ${BuildConfig.FIREBASE_DEMO_HOST}. Revisa el Wi‑Fi y los emuladores del PC."
+    private suspend fun llamarVinculacionLocal(
+        host: String,
+        usuario: FirebaseUser,
+        nombre: String,
+        datos: Map<String, Any>
+    ): Map<*, *> {
+        suspend fun token(renovar: Boolean): String {
+            val id = try {
+                withTimeoutOrNull(12_000L) { usuario.getIdToken(renovar).esperar().token }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: FirebaseAuthException) {
+                error("Authentication en $host:9099 rechazó la sesión (${error.errorCode}). Cierra la sesión Firebase y vuelve a ingresar.")
+            } catch (_: FirebaseNetworkException) {
+                error("No se pudo validar la sesión en Authentication ($host:9099).")
+            } catch (error: Exception) {
+                error("Authentication no pudo obtener el token: ${error.message.orEmpty().ifBlank { error.javaClass.simpleName }}")
+            }
+            check(!id.isNullOrBlank() && autenticacion.currentUser?.uid == usuario.uid) {
+                "Authentication no confirmó una sesión vigente. Vuelve a iniciar sesión en Cuenta Firebase."
+            }
+            return id
+        }
+
+        val url = URL("http://$host:5001/demo-cardiomonitor/us-central1/$nombre")
+        val cuerpo = JSONObject().put("data", JSONObject(datos)).toString().toByteArray(Charsets.UTF_8)
+
+        fun enviar(id: String): Pair<Int, JSONObject?> {
+            val conexion = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
+            return try {
+                conexion.requestMethod = "POST"
+                conexion.connectTimeout = 12_000
+                conexion.readTimeout = 12_000
+                conexion.instanceFollowRedirects = false
+                conexion.doOutput = true
+                conexion.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conexion.setRequestProperty("Authorization", "Bearer $id")
+                conexion.outputStream.use { it.write(cuerpo) }
+                val codigo = conexion.responseCode
+                val flujo = if (codigo in 200..299) conexion.inputStream else conexion.errorStream
+                val texto = flujo?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                val respuesta = try {
+                    texto?.let(::JSONObject)
+                } catch (_: JSONException) {
+                    null
+                }
+                codigo to respuesta
+            } catch (_: IOException) {
+                error("No se pudo conectar a Functions en $host:5001. Revisa el Wi‑Fi, UFW y los emuladores del PC.")
+            } finally {
+                conexion.disconnect()
+            }
+        }
+
+        val primero = enviar(token(false))
+        val (codigo, respuesta) = if (primero.first == 401) enviar(token(true)) else primero
+        val fallo = respuesta?.optJSONObject("error")
+        if (codigo == 401) error("Functions rechazó la sesión de Firebase. Cierra la sesión y vuelve a ingresar.")
+        if (fallo != null) error(fallo.optString("message").ifBlank { "Functions devolvió HTTP $codigo en $host:5001." })
+        check(codigo in 200..299) { "Functions devolvió HTTP $codigo en $url. Verifica el proyecto y la ruta del emulador." }
+        val resultado = respuesta?.optJSONObject("result") ?: respuesta?.optJSONObject("data")
+            ?: error("Firebase devolvió una respuesta de vinculación inválida.")
+        return resultado.keys().asSequence().associateWith { resultado.get(it) }
+    }
+
+    private fun mensajeSinConexion() = "No se pudo conectar al servicio de vinculación de Firebase."
 
     suspend fun aceptarCodigo(numeroLocal: Long, codigoIngresado: String, nombreIngresado: String): UsuarioVinculado {
         val monitorUid = checkNotNull(usuarioActual()) { "Inicia sesión en Firebase primero." }
