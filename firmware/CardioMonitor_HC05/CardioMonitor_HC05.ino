@@ -7,11 +7,17 @@ constexpr bool MODO_AT = false;
 constexpr unsigned long VELOCIDAD_USB = 115200;
 constexpr unsigned long VELOCIDAD_AT = 38400;
 constexpr unsigned long VELOCIDAD_DATOS = 9600;
+// <<< CAMBIAR AQUI si cambia el nombre del hotspot (solo 2.4 GHz).
+constexpr char WIFI_SSID[] = "A55 de marks";
+// La clave WiFi se configura una vez por USB, no se guarda en GitHub.
+constexpr uint32_t REINTENTO_WIFI_MS = 15000;
 // Edita los tokens en CUENTAS y calibra el sensor si es necesario.
 // ================================================================
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <SoftwareSerial.h>
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
 #include <math.h>
 
 // Coloca un token hexadecimal distinto de 64 caracteres en cada cuenta que uses.
@@ -38,6 +44,10 @@ constexpr bool INVERTIR_SENAL = false;
 constexpr uint8_t PIN_BT_RX = D5;  // GPIO14 recibe del TXD del HC-05.
 constexpr uint8_t PIN_BT_TX = D6;  // GPIO12 envía al RXD del HC-05.
 SoftwareSerial bluetooth(PIN_BT_RX, PIN_BT_TX);
+ESP8266WebServer web(80);
+bool respuestaWifi = false, servidorActivo = false, wifiAnunciado = false;
+uint32_t ultimoReintento = 0;
+String comandoUsb;
 JsonDocument solicitud;
 char trama[512];
 size_t longitudTrama = 0;
@@ -156,8 +166,13 @@ void responder(int codigo, const JsonDocument& doc) {
   respuesta["code"] = codigo;
   respuesta["body"] = doc.as<JsonVariantConst>();
   String texto;
-  serializeJson(respuesta, texto);
-  bluetooth.println(texto);
+  if (respuestaWifi) {
+    serializeJson(doc, texto);
+    web.send(codigo, "application/json; charset=utf-8", texto);
+  } else {
+    serializeJson(respuesta, texto);
+    bluetooth.println(texto);
+  }
 }
 
 void errorHttp(int codigo, const char* mensaje) {
@@ -280,6 +295,14 @@ void recibirSos() {
   responder(200, resultado);
 }
 
+void procesarSolicitud() {
+  const char* ruta = solicitud["path"] | "";
+  if (strcmp(ruta, "/status") == 0) consultarEstado();
+  else if (strcmp(ruta, "/config") == 0) guardarUmbrales();
+  else if (strcmp(ruta, "/alert") == 0) recibirSos();
+  else errorHttp(404, "ruta_no_encontrada");
+}
+
 void procesarTrama() {
   if (tramaExcedida) {
     errorHttp(413, "solicitud_demasiado_grande");
@@ -289,11 +312,7 @@ void procesarTrama() {
     errorHttp(400, "json_invalido");
     return;
   }
-  const char* ruta = solicitud["path"] | "";
-  if (strcmp(ruta, "/status") == 0) consultarEstado();
-  else if (strcmp(ruta, "/config") == 0) guardarUmbrales();
-  else if (strcmp(ruta, "/alert") == 0) recibirSos();
-  else errorHttp(404, "ruta_no_encontrada");
+  procesarSolicitud();
 }
 
 void atenderBluetooth() {
@@ -310,6 +329,98 @@ void atenderBluetooth() {
   }
 }
 
+// HTTP local: mismo usuario/token que Bluetooth; respuesta sin envoltura.
+void atenderWeb() {
+  respuestaWifi = true;
+  solicitud.clear();
+  const String auth = web.header("Authorization");
+  if (!auth.startsWith("Bearer ")) {
+    errorHttp(401, "credenciales_invalidas");
+    respuestaWifi = false;
+    return;
+  }
+  solicitud["user"] = web.header("X-User");
+  solicitud["token"] = auth.substring(7);
+  solicitud["path"] = web.uri();
+  if (web.method() == HTTP_POST) {
+    String raw = web.arg("plain");
+    if (raw.length() > 512) {
+      errorHttp(413, "solicitud_demasiado_grande");
+      respuestaWifi = false;
+      return;
+    }
+    JsonDocument cuerpo;
+    if (deserializeJson(cuerpo, raw) || !cuerpo.is<JsonObject>()) {
+      errorHttp(400, "json_invalido");
+      respuestaWifi = false;
+      return;
+    }
+    solicitud["body"] = cuerpo.as<JsonVariantConst>();
+  } else if (web.method() != HTTP_GET) {
+    errorHttp(405, "metodo_no_permitido");
+    respuestaWifi = false;
+    return;
+  }
+  procesarSolicitud();
+  respuestaWifi = false;
+}
+
+// Configuracion USB una sola vez: WIFI CLAVE <clave-del-hotspot>
+// Se persiste en la flash de WiFi del ESP8266 (nunca en GitHub).
+void atenderUsb() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (comandoUsb.length() == 0) continue;
+      if (comandoUsb.startsWith("WIFI CLAVE ")) {
+        String clave = comandoUsb.substring(11);
+        if (clave.length() < 8 || clave.length() > 63) {
+          Serial.println(F("Clave WiFi invalida (8 a 63 caracteres)."));
+        } else {
+          WiFi.persistent(true);
+          WiFi.begin(WIFI_SSID, clave.c_str());
+          WiFi.persistent(false);
+          ultimoReintento = millis();
+          Serial.println(F("WiFi guardado. Conectando..."));
+        }
+      } else if (comandoUsb == "WIFI IP") {
+        if (WiFi.status() == WL_CONNECTED) {
+          Serial.print(F("SSID: ")); Serial.println(WiFi.SSID());
+          Serial.print(F("IP: ")); Serial.println(WiFi.localIP());
+        } else {
+          Serial.println(F("WiFi sin conexion. Revisa hotspot 2,4 GHz."));
+        }
+      } else {
+        Serial.println(F("Comandos: WIFI CLAVE <clave> / WIFI IP"));
+      }
+      comandoUsb = "";
+    } else if (comandoUsb.length() < 100 && c >= 32 && c <= 126) {
+      comandoUsb += c;
+    }
+  }
+}
+
+void atenderWifi() {
+  if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == WIFI_SSID) {
+    if (!servidorActivo) {
+      web.begin();
+      servidorActivo = true;
+    }
+    if (!wifiAnunciado) {
+      Serial.print(F("ESP8266 IP: ")); Serial.println(WiFi.localIP());
+      wifiAnunciado = true;
+    }
+    web.handleClient();
+  } else {
+    if (wifiAnunciado) Serial.println(F("WiFi caido. Reconectando..."));
+    wifiAnunciado = false;
+    if (millis() - ultimoReintento > REINTENTO_WIFI_MS) {
+      ultimoReintento = millis();
+      WiFi.reconnect();
+    }
+  }
+}
+
 void setup() {
   Serial.begin(VELOCIDAD_USB);
   bluetooth.begin(MODO_AT ? VELOCIDAD_AT : VELOCIDAD_DATOS);
@@ -318,7 +429,20 @@ void setup() {
     Serial.println(F("Comandos: AT, AT+PSWD?, AT+PSWD=6382, AT+UART=9600,0,0."));
     return;
   }
-  Serial.println(F("CardioMonitor: UART del HC-05 a 9600 baudios."));
+  Serial.println(F("CardioMonitor: Bluetooth HC-05 en modo datos."));
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin();
+  const char* cabeceras[] = {"X-User", "Authorization"};
+  web.collectHeaders(cabeceras, 2);
+  web.on("/status", HTTP_GET, atenderWeb);
+  web.on("/config", HTTP_POST, atenderWeb);
+  web.on("/alert", HTTP_POST, atenderWeb);
+  web.onNotFound(atenderWeb);
+  Serial.print(F("Hotspot objetivo: ")); Serial.println(WIFI_SSID);
+  Serial.println(F("Para guardar la clave, envia WIFI CLAVE <clave> por USB."));
+  Serial.println(F("Para saber la IP del ESP8266, envia WIFI IP."));
 }
 
 void loop() {
@@ -331,7 +455,9 @@ void loop() {
   static uint32_t ultimoInforme = 0;
   const uint32_t ahora = millis();
   tomarMuestra(ahora);
-  atenderBluetooth();
+  atenderBluetooth(); // Se conserva el HC-05.
+  atenderUsb();
+  atenderWifi();
   if (ahora - ultimoInforme >= 2000) {
     ultimoInforme = ahora;
     Serial.printf("BPM: %d | amplitud: %.1f\n", bpm, envolvente);
