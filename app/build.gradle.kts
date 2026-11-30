@@ -4,7 +4,7 @@ plugins {
     alias(libs.plugins.google.services)
 }
 
-val hostFirebaseDemo = providers.gradleProperty("firebaseDemoHost").orElse("10.0.2.2")
+val hostFirebaseLocal = providers.gradleProperty("firebaseLocalHost").orElse("10.0.2.2").get()
 
 fun hostPrivado(ip: String): Boolean {
     val partes = ip.split(".")
@@ -16,6 +16,8 @@ fun hostPrivado(ip: String): Boolean {
         (octetos[0] == 192 && octetos[1] == 168)
 }
 
+require(hostPrivado(hostFirebaseLocal)) { "firebaseLocalHost debe ser una dirección IPv4 privada." }
+
 android {
     namespace = "com.example.monitorcardiaco"
     compileSdk {
@@ -26,23 +28,14 @@ android {
         applicationId = "com.example.monitorcardiaco"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
-        buildConfigField("String", "FIREBASE_DEMO_HOST", "\"\"")
+        versionCode = 2
+        versionName = "1.1"
+        buildConfigField("String", "FIREBASE_LOCAL_HOST", "\"$hostFirebaseLocal\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
-        create("demo") {
-            initWith(getByName("debug"))
-            applicationIdSuffix = ".demo"
-            versionNameSuffix = "-demo.2"
-            matchingFallbacks += "debug"
-            val ip = hostFirebaseDemo.get()
-            require(hostPrivado(ip)) { "firebaseDemoHost debe ser una dirección IPv4 privada." }
-            buildConfigField("String", "FIREBASE_DEMO_HOST", "\"$ip\"")
-        }
         release {
             optimization {
                 enable = true
@@ -64,7 +57,6 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.firestore)
-    implementation(libs.firebase.functions)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

@@ -5,20 +5,16 @@ import android.util.AtomicFile
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuthException
-import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
-import com.google.firebase.functions.FirebaseFunctions
-import com.google.firebase.functions.FirebaseFunctionsException
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import kotlinx.coroutines.CancellationException
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONException
@@ -50,9 +46,6 @@ class CompartirDatos(private val contexto: Context) {
 
     private val firestore: FirebaseFirestore
         get() = FirebaseFirestore.getInstance(aplicacion)
-
-    private val funciones: FirebaseFunctions
-        get() = FirebaseFunctions.getInstance(aplicacion, "us-central1")
 
     fun usuarioActual(): String? = autenticacion.currentUser?.uid
 
@@ -104,34 +97,7 @@ class CompartirDatos(private val contexto: Context) {
 
     private suspend fun llamarVinculacion(nombre: String, datos: Map<String, Any>): Map<*, *> {
         val usuario = checkNotNull(autenticacion.currentUser) { "Inicia sesión en Cuenta Firebase primero." }
-        val hostDemo = BuildConfig.FIREBASE_DEMO_HOST
-        if (hostDemo.isNotEmpty()) return llamarVinculacionLocal(hostDemo, usuario, nombre, datos)
-        val funcion = funciones.getHttpsCallable(nombre)
-        funcion.setTimeout(12, TimeUnit.SECONDS)
-        try {
-            val respuesta = try {
-                funcion.call(datos).esperar()
-            } catch (error: FirebaseFunctionsException) {
-                if (error.code != FirebaseFunctionsException.Code.UNAUTHENTICATED) throw error
-                val token = withTimeoutOrNull(12_000L) { usuario.getIdToken(true).esperar().token }
-                check(!token.isNullOrBlank() && autenticacion.currentUser?.uid == usuario.uid) {
-                    "Cierra la sesión de Firebase y vuelve a ingresar."
-                }
-                funcion.call(datos).esperar()
-            }
-            return respuesta.data as? Map<*, *> ?: error("Firebase devolvió una respuesta de vinculación inválida.")
-        } catch (_: FirebaseAuthInvalidUserException) {
-            error("La cuenta Firebase ya no está disponible. Vuelve a iniciar sesión o créala en el emulador.")
-        } catch (_: FirebaseNetworkException) {
-            error(mensajeSinConexion())
-        } catch (error: FirebaseFunctionsException) {
-            when (error.code) {
-                FirebaseFunctionsException.Code.UNAUTHENTICATED -> error("Cierra la sesión de Firebase y vuelve a ingresar.")
-                FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
-                FirebaseFunctionsException.Code.UNAVAILABLE -> error(mensajeSinConexion())
-                else -> throw error
-            }
-        }
+        return llamarVinculacionLocal(BuildConfig.FIREBASE_LOCAL_HOST, usuario, nombre, datos)
     }
 
     private suspend fun llamarVinculacionLocal(
@@ -202,8 +168,6 @@ class CompartirDatos(private val contexto: Context) {
             ?: error("Functions · $nombre · HTTP $codigo: la respuesta no contiene el resultado esperado.")
         return resultado.keys().asSequence().associateWith { resultado.get(it) }
     }
-
-    private fun mensajeSinConexion() = "No se pudo conectar al servicio de vinculación de Firebase."
 
     suspend fun aceptarCodigo(numeroLocal: Long, codigoIngresado: String, nombreIngresado: String): UsuarioVinculado {
         val monitorUid = checkNotNull(usuarioActual()) { "Inicia sesión en Firebase primero." }

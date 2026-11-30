@@ -5,12 +5,12 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
 
-internal object FirebaseDemo {
+internal object FirebaseLocal {
     private var configurado = false
 
     fun configurar() {
-        val host = BuildConfig.FIREBASE_DEMO_HOST
-        if (host.isEmpty() || configurado) return
+        val host = BuildConfig.FIREBASE_LOCAL_HOST
+        if (configurado) return
 
         FirebaseAuth.getInstance().useEmulator(host, 9099)
 

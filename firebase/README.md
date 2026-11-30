@@ -4,14 +4,7 @@ La app usa Authentication con correo y contraseña para dar una identidad Fireba
 
 ## Configuración
 
-1. Crea un proyecto Firebase y registra la app Android con el `applicationId` del proyecto.
-2. Descarga `google-services.json` y colócalo en `app/google-services.json` (no lo publiques si tu política del proyecto lo prohíbe).
-3. Habilita Email/Password en Firebase Authentication y crea Cloud Firestore.
-4. Instala Firebase CLI, ejecuta `firebase login`, y desde la raíz ejecuta `firebase use --add` para asociar el proyecto.
-5. Ejecuta `cd functions && npm install`; luego desde la raíz despliega con `firebase deploy --only firestore:rules,functions`.
-6. Habilita facturación/plan compatible con Cloud Functions si Firebase lo requiere para el proyecto.
-
-Sin el archivo de configuración, la app compila, pero las operaciones Firebase informan que falta configurarlo.
+Sigue la [guía de Firebase local por Wi‑Fi](../FIREBASE_WIFI.md).
 
 ## Flujo y protección
 

@@ -80,8 +80,8 @@ class MainActivity : ComponentActivity() {
         if (it) modelo.conectar() else modelo.avisar("Concede acceso a la red local para consultar el ESP.")
     }
 
-    private val permisoFirebaseDemo = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (!it) modelo.avisar("Concede acceso a la red local para conectar Firebase de la demo.")
+    private val permisoFirebaseLocal = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (!it) modelo.avisar("Concede acceso a la red local para conectar Firebase local.")
     }
     private val permisoUbicacion = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         modelo.enviarSos()
@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        FirebaseDemo.configurar()
+        FirebaseLocal.configurar()
         modelo = ViewModelProvider(this)[Vista::class.java]
         val desplazamiento = ScrollView(this).apply { isFillViewport = true }
         caja = LinearLayout(this).apply {
@@ -112,11 +112,11 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(desplazamiento)
         mensaje = texto("Abriendo cuentas…")
-        if (savedInstanceState == null && BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty() &&
+        if (savedInstanceState == null &&
             Build.VERSION.SDK_INT >= 37 &&
             checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
         ) {
-            permisoFirebaseDemo.launch("android.permission.ACCESS_LOCAL_NETWORK")
+            permisoFirebaseLocal.launch("android.permission.ACCESS_LOCAL_NETWORK")
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -448,9 +448,7 @@ class MainActivity : ComponentActivity() {
 
     private fun mostrarCompartir(usuario: Usuario) {
         menu("Cuenta Firebase") {
-            if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) {
-                texto("Demo ${BuildConfig.VERSION_NAME} · Firebase local ${BuildConfig.FIREBASE_DEMO_HOST}")
-            }
+            texto("CardioMonitor ${BuildConfig.VERSION_NAME} · Firebase local ${BuildConfig.FIREBASE_LOCAL_HOST}")
             estadoCompartir = texto("Firebase: sin sesión")
             val correo = campo("Correo de Firebase")
             val clave = campo("Contraseña de Firebase", true)
@@ -466,7 +464,7 @@ class MainActivity : ComponentActivity() {
         }
         if (usuario.rol == "usuario") {
             menu("Vincular con un monitor") {
-                if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) texto("Versión ${BuildConfig.VERSION_NAME}")
+                texto("Versión ${BuildConfig.VERSION_NAME}")
                 texto("Envía el código al monitor. Vence en 10 minutos y solo se puede usar una vez.")
                 boton("Generar código") {
                     ViewCompat.getWindowInsetsController(caja)?.hide(WindowInsetsCompat.Type.ime())
