@@ -23,6 +23,7 @@ data class EstadoPantalla(
     val errorConexion: String = "",
     val firebaseUid: String? = null,
     val codigoVinculacion: String = "",
+    val estadoVinculacion: String = "",
     val usuariosVinculados: List<UsuarioVinculado> = emptyList(),
     val eventosPorUsuario: Map<String, List<EventoCompartido>> = emptyMap(),
     val erroresPorUsuario: Map<String, String> = emptyMap(),
@@ -100,7 +101,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
         ejecutar {
             val uid = withContext(Dispatchers.IO) { compartir.autenticar(correo, clave, crear) }
             interno.update {
-                it.copy(firebaseUid = uid, codigoVinculacion = "", errorCompartir = "", usuariosVinculados = emptyList(),
+                it.copy(firebaseUid = uid, codigoVinculacion = "", estadoVinculacion = "", errorCompartir = "", usuariosVinculados = emptyList(),
                     eventosPorUsuario = emptyMap(), erroresPorUsuario = emptyMap())
             }
             cargarVinculos(usuario)
@@ -114,7 +115,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
         compartir.cerrarSesion()
         interno.update {
             it.copy(firebaseUid = null, usuariosVinculados = emptyList(), eventosPorUsuario = emptyMap(),
-                erroresPorUsuario = emptyMap(), codigoVinculacion = "", errorCompartir = "")
+                erroresPorUsuario = emptyMap(), codigoVinculacion = "", estadoVinculacion = "", errorCompartir = "")
         }
     }
 
@@ -122,9 +123,18 @@ class Vista(app: Application) : AndroidViewModel(app) {
         val usuario = interno.value.usuario ?: return
         if (usuario.rol != "usuario") return
         ejecutar {
-            val codigo = withContext(Dispatchers.IO) { compartir.crearCodigo(usuario.numero) }
-            interno.update { it.copy(codigoVinculacion = codigo) }
-            "Código creado. Vence en 10 minutos y solo se puede usar una vez."
+            interno.update { it.copy(estadoVinculacion = "Generando código…", codigoVinculacion = "") }
+            try {
+                val codigo = withContext(Dispatchers.IO) { compartir.crearCodigo(usuario.numero) }
+                interno.update { it.copy(codigoVinculacion = codigo, estadoVinculacion = "Código listo para copiar.") }
+                "Código creado. Vence en 10 minutos y solo se puede usar una vez."
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val mensaje = error.message ?: "No se pudo generar el código."
+                interno.update { it.copy(estadoVinculacion = mensaje) }
+                mensaje
+            }
         }
     }
 
@@ -132,9 +142,17 @@ class Vista(app: Application) : AndroidViewModel(app) {
         val usuario = interno.value.usuario ?: return
         if (usuario.rol != "monitor") return
         ejecutar {
-            val vinculado = withContext(Dispatchers.IO) {
-                compartir.aceptarCodigo(usuario.numero, codigo, nombre)
+            interno.update { it.copy(estadoVinculacion = "Vinculando usuario…") }
+            val vinculado = try {
+                withContext(Dispatchers.IO) { compartir.aceptarCodigo(usuario.numero, codigo, nombre) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val mensaje = error.message ?: "No se pudo vincular al usuario."
+                interno.update { it.copy(estadoVinculacion = mensaje) }
+                return@ejecutar mensaje
             }
+            interno.update { it.copy(estadoVinculacion = "Usuario vinculado: ${vinculado.nombre}.") }
             alVincular()
             interno.update { it.copy(errorCompartir = "") }
             cargarVinculos(usuario)
@@ -362,7 +380,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
 
     private suspend fun actualizarFirebase(usuario: Usuario) {
         val uid = compartir.usuarioActualSiConfigurado()
-        interno.update { it.copy(firebaseUid = uid, codigoVinculacion = "", errorCompartir = "") }
+        interno.update { it.copy(firebaseUid = uid, codigoVinculacion = "", estadoVinculacion = "", errorCompartir = "") }
         cargarVinculos(usuario)
     }
 

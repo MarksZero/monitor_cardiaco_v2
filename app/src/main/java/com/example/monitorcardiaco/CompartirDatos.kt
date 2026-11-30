@@ -3,11 +3,16 @@ package com.example.monitorcardiaco
 import android.content.Context
 import android.util.AtomicFile
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.io.File
@@ -69,7 +74,7 @@ class CompartirDatos(private val contexto: Context) {
     }
 
     suspend fun crearCodigo(numeroLocal: Long): String {
-        val uid = checkNotNull(usuarioActual()) { "Inicia sesión en Firebase primero." }
+        checkNotNull(usuarioActual()) { "Inicia sesión en Cuenta Firebase primero." }
         val almacen = AlmacenCompartido(contexto, numeroLocal)
         val clave = almacen.leerClavePropia() ?: ByteArray(32).also {
             SecureRandom().nextBytes(it)
@@ -77,12 +82,49 @@ class CompartirDatos(private val contexto: Context) {
         }
         val codigo = CodigoVinculacion.generar()
         val envoltura = CodigoVinculacion.envolver(clave, codigo)
-        funciones.getHttpsCallable("crearCodigoVinculacion")
-            .call(mapOf("code" to codigo, "wrappedKey" to envoltura))
-            .esperar()
-        check(uid.isNotBlank())
+        val resultado = llamarVinculacion("crearCodigoVinculacion", mapOf("code" to codigo, "wrappedKey" to envoltura))
+        check(resultado["inviteId"] is String) { "Firebase no confirmó la invitación. Intenta de nuevo." }
         return codigo
     }
+
+    private suspend fun llamarVinculacion(nombre: String, datos: Map<String, Any>): Map<*, *> {
+        val usuario = checkNotNull(autenticacion.currentUser) { "Inicia sesión en Cuenta Firebase primero." }
+        val funcion = funciones.getHttpsCallable(nombre).apply { setTimeout(12, TimeUnit.SECONDS) }
+        try {
+            val respuesta = try {
+                funcion.call(datos).esperar()
+            } catch (error: FirebaseFunctionsException) {
+                if (error.code != FirebaseFunctionsException.Code.UNAUTHENTICATED) throw error
+                val token = withTimeoutOrNull(12_000L) { usuario.getIdToken(true).esperar().token }
+                check(!token.isNullOrBlank() && autenticacion.currentUser?.uid == usuario.uid) {
+                    "Cierra la sesión de Firebase y vuelve a ingresar."
+                }
+                funcion.call(datos).esperar()
+            }
+            return respuesta.data as? Map<*, *> ?: error("Firebase devolvió una respuesta de vinculación inválida.")
+        } catch (_: FirebaseAuthInvalidUserException) {
+            error("La cuenta Firebase ya no está disponible. Vuelve a iniciar sesión o créala en el emulador.")
+        } catch (_: FirebaseNetworkException) {
+            error(mensajeSinConexion())
+        } catch (error: FirebaseFunctionsException) {
+            when (error.code) {
+                FirebaseFunctionsException.Code.UNAUTHENTICATED -> error("Cierra la sesión de Firebase y vuelve a ingresar.")
+                FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
+                FirebaseFunctionsException.Code.UNAVAILABLE -> error(mensajeSinConexion())
+                FirebaseFunctionsException.Code.INTERNAL -> {
+                    if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) {
+                        error("Firebase local no pudo procesar el vínculo. Revisa el error de Functions en la terminal del PC.")
+                    }
+                    throw error
+                }
+                else -> throw error
+            }
+        }
+    }
+
+    private fun mensajeSinConexion(): String =
+        if (BuildConfig.FIREBASE_DEMO_HOST.isEmpty()) "No se pudo conectar al servicio de vinculación de Firebase."
+        else "No se pudo conectar con Firebase local en ${BuildConfig.FIREBASE_DEMO_HOST}. Revisa el Wi‑Fi y los emuladores del PC."
 
     suspend fun aceptarCodigo(numeroLocal: Long, codigoIngresado: String, nombreIngresado: String): UsuarioVinculado {
         val monitorUid = checkNotNull(usuarioActual()) { "Inicia sesión en Firebase primero." }
@@ -92,9 +134,7 @@ class CompartirDatos(private val contexto: Context) {
         require(codigo.matches(Regex("[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{16}"))) {
             "El código debe tener 16 caracteres."
         }
-        val resultado = funciones.getHttpsCallable("redimirCodigoVinculacion")
-            .call(mapOf("code" to codigo))
-            .esperar().data as? Map<*, *> ?: error("Respuesta inválida al aceptar el vínculo.")
+        val resultado = llamarVinculacion("redimirCodigoVinculacion", mapOf("code" to codigo))
         val usuarioUid = resultado["ownerUid"] as? String ?: error("La invitación no identifica al usuario.")
         val invitacion = resultado["inviteId"] as? String ?: error("La invitación no es válida.")
         val documento = firestore.collection("users").document(usuarioUid)

@@ -3,6 +3,10 @@ package com.example.monitorcardiaco
 import android.Manifest
 import android.app.AlertDialog
 import android.bluetooth.BluetoothManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Rect
+import android.net.Uri
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -21,6 +25,7 @@ import android.view.WindowManager
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.WindowCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -45,6 +50,7 @@ class MainActivity : ComponentActivity() {
     private var estadoCompartir: TextView? = null
     private var codigoGenerado: TextView? = null
     private var copiarCodigo: Button? = null
+    private var estadoVinculacion: TextView? = null
     private var listaVinculados: LinearLayout? = null
     private var vinculadosVisibles = emptyList<UsuarioVinculado>()
     private val detalleVinculados = mutableMapOf<String, TextView>()
@@ -84,9 +90,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         FirebaseDemo.configurar()
         modelo = ViewModelProvider(this)[Vista::class.java]
-        val desplazamiento = ScrollView(this)
+        val desplazamiento = ScrollView(this).apply { isFillViewport = true }
         caja = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 24, 24, 24)
@@ -94,7 +101,13 @@ class MainActivity : ComponentActivity() {
         desplazamiento.addView(caja)
         ViewCompat.setOnApplyWindowInsetsListener(desplazamiento) { vista, bordes ->
             val espacio = bordes.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            vista.setPadding(espacio.left, espacio.top, espacio.right, espacio.bottom)
+            val teclado = bordes.getInsets(WindowInsetsCompat.Type.ime())
+            val inferior = maxOf(espacio.bottom, teclado.bottom)
+            val cambio = vista.paddingBottom != inferior
+            vista.setPadding(espacio.left, espacio.top, espacio.right, inferior)
+            if (cambio && bordes.isVisible(WindowInsetsCompat.Type.ime())) {
+                (vista.findFocus() as? EditText)?.let { entrada -> entrada.post { desplazarAlCampo(entrada) } }
+            }
             bordes
         }
         setContentView(desplazamiento)
@@ -126,6 +139,7 @@ class MainActivity : ComponentActivity() {
                         estadoCompartir = null
                         codigoGenerado = null
                         copiarCodigo = null
+                        estadoVinculacion = null
                         listaVinculados = null
                         vinculadosVisibles = emptyList()
                         detalleVinculados.clear()
@@ -156,6 +170,10 @@ class MainActivity : ComponentActivity() {
         text = contenido; textSize = tamano; setPadding(0, 12, 0, 12); contenedor.addView(this)
     }
 
+    private fun desplazarAlCampo(campo: EditText) {
+        if (campo.hasFocus()) campo.requestRectangleOnScreen(Rect(0, 0, campo.width, campo.height), true)
+    }
+
     private fun campo(titulo: String, clave: Boolean = false) = EditText(this).apply {
         hint = titulo; isSingleLine = true
         inputType = if (clave) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -163,6 +181,9 @@ class MainActivity : ComponentActivity() {
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         // No guardar contraseñas en el estado de restauración de la Activity.
         isSaveEnabled = false
+        setOnFocusChangeListener { _, enfocado ->
+            if (enfocado) post { desplazarAlCampo(this) }
+        }
         contenedor.addView(this)
     }
 
@@ -262,6 +283,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (usuario.rol == "monitor") {
+            menu("Llamada de emergencia") { mostrarLlamadaEmergencia(usuario) }
             menu("Usuarios vinculados", abierto = true) {
                 listaVinculados = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                     .also { contenedor.addView(it) }
@@ -400,6 +422,30 @@ class MainActivity : ComponentActivity() {
             }
     }
 
+    private fun mostrarLlamadaEmergencia(usuario: Usuario) {
+        val preferencias = getSharedPreferences("contactos_emergencia", MODE_PRIVATE)
+        val clave = usuario.numero.toString()
+        val contacto = campo("Número del contacto de emergencia").apply {
+            inputType = InputType.TYPE_CLASS_PHONE
+            setText(preferencias.getString(clave, "").orEmpty())
+        }
+        val estado = texto("")
+        boton("Llamar al contacto de emergencia") {
+            val numero = contacto.text.toString().filterNot { it.isWhitespace() || it in "-()" }
+            if (!numero.matches(Regex("[+]?[0-9]{3,15}"))) {
+                estado.text = "Ingresa un número válido para llamar."
+                return@boton
+            }
+            preferencias.edit().putString(clave, numero).apply()
+            estado.text = "Contacto guardado en este teléfono."
+            try {
+                startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", numero, null)))
+            } catch (_: ActivityNotFoundException) {
+                estado.text = "Este dispositivo no tiene un marcador telefónico."
+            }
+        }
+    }
+
     private fun mostrarCompartir(usuario: Usuario) {
         menu("Cuenta Firebase") {
             estadoCompartir = texto("Firebase: sin sesión")
@@ -418,7 +464,11 @@ class MainActivity : ComponentActivity() {
         if (usuario.rol == "usuario") {
             menu("Vincular con un monitor") {
                 texto("Envía el código al monitor. Vence en 10 minutos y solo se puede usar una vez.")
-                boton("Generar código") { modelo.crearCodigoVinculacion() }
+                boton("Generar código") {
+                    ViewCompat.getWindowInsetsController(caja)?.hide(WindowInsetsCompat.Type.ime())
+                    modelo.crearCodigoVinculacion()
+                }
+                estadoVinculacion = texto("").apply { visibility = View.GONE }
                 codigoGenerado = texto("").apply {
                     setTextIsSelectable(true)
                     visibility = View.GONE
@@ -448,6 +498,7 @@ class MainActivity : ComponentActivity() {
                         codigo.setSelection(codigo.length())
                     }
                 }
+                estadoVinculacion = texto("").apply { visibility = View.GONE }
                 boton("Vincular usuario") {
                     modelo.aceptarCodigoVinculacion(codigo.text.toString(), nombre.text.toString()) {
                         codigo.text.clear()
@@ -460,10 +511,18 @@ class MainActivity : ComponentActivity() {
 
     private fun mostrarEstadoCompartido(estado: EstadoPantalla) {
         estadoCompartir?.text = if (estado.firebaseUid == null) "Firebase: sin sesión" else "Firebase: conectado"
+        estadoVinculacion?.apply {
+            text = estado.estadoVinculacion
+            visibility = if (estado.estadoVinculacion.isEmpty()) View.GONE else View.VISIBLE
+        }
         val tieneCodigo = estado.codigoVinculacion.isNotEmpty()
         codigoGenerado?.apply {
-            if (text.toString() != estado.codigoVinculacion) text = estado.codigoVinculacion
+            val nuevo = text.toString() != estado.codigoVinculacion
+            if (nuevo) text = estado.codigoVinculacion
             visibility = if (tieneCodigo) View.VISIBLE else View.GONE
+            if (nuevo && tieneCodigo && isShown) {
+                post { requestRectangleOnScreen(Rect(0, 0, width, height), true) }
+            }
         }
         copiarCodigo?.visibility = if (tieneCodigo) View.VISIBLE else View.GONE
         val lista = listaVinculados ?: return
