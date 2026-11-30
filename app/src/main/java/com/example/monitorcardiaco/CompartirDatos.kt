@@ -11,6 +11,7 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.FirebaseFunctionsException
+import java.net.URL
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -89,7 +90,15 @@ class CompartirDatos(private val contexto: Context) {
 
     private suspend fun llamarVinculacion(nombre: String, datos: Map<String, Any>): Map<*, *> {
         val usuario = checkNotNull(autenticacion.currentUser) { "Inicia sesión en Cuenta Firebase primero." }
-        val funcion = funciones.getHttpsCallable(nombre).apply { setTimeout(12, TimeUnit.SECONDS) }
+        val hostDemo = BuildConfig.FIREBASE_DEMO_HOST
+        val funcion = if (hostDemo.isEmpty()) {
+            funciones.getHttpsCallable(nombre)
+        } else {
+            funciones.getHttpsCallableFromUrl(
+                URL("http://$hostDemo:5001/demo-cardiomonitor/us-central1/$nombre")
+            )
+        }
+        funcion.setTimeout(12, TimeUnit.SECONDS)
         try {
             val respuesta = try {
                 funcion.call(datos).esperar()
@@ -111,6 +120,15 @@ class CompartirDatos(private val contexto: Context) {
                 FirebaseFunctionsException.Code.UNAUTHENTICATED -> error("Cierra la sesión de Firebase y vuelve a ingresar.")
                 FirebaseFunctionsException.Code.DEADLINE_EXCEEDED,
                 FirebaseFunctionsException.Code.UNAVAILABLE -> error(mensajeSinConexion())
+                FirebaseFunctionsException.Code.NOT_FOUND -> {
+                    val mensaje = error.message.orEmpty()
+                    if (hostDemo.isNotEmpty() && (nombre == "crearCodigoVinculacion" ||
+                            mensaje.isBlank() || mensaje == "NOT_FOUND")
+                    ) {
+                        error("No se encontró $nombre en $hostDemo:5001. Inicia Functions en el PC con el proyecto demo-cardiomonitor.")
+                    }
+                    throw error
+                }
                 FirebaseFunctionsException.Code.INTERNAL -> {
                     if (BuildConfig.FIREBASE_DEMO_HOST.isNotEmpty()) {
                         error("Firebase local no pudo procesar el vínculo. Revisa el error de Functions en la terminal del PC.")

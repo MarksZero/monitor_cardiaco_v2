@@ -4,7 +4,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.MemoryCacheSettings
-import com.google.firebase.functions.FirebaseFunctions
 
 internal object FirebaseDemo {
     private var configurado = false
@@ -21,7 +20,6 @@ internal object FirebaseDemo {
             .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
             .build()
 
-        FirebaseFunctions.getInstance("us-central1").useEmulator(host, 5001)
         configurado = true
     }
 }
