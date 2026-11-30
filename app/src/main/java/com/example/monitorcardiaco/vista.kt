@@ -23,7 +23,9 @@ data class EstadoPantalla(
     val errorConexion: String = "",
     val firebaseUid: String? = null,
     val codigoVinculacion: String = "",
-    val eventosCompartidos: List<EventoCompartido> = emptyList(),
+    val usuariosVinculados: List<UsuarioVinculado> = emptyList(),
+    val eventosPorUsuario: Map<String, List<EventoCompartido>> = emptyMap(),
+    val erroresPorUsuario: Map<String, String> = emptyMap(),
     val errorCompartir: String = ""
 )
 
@@ -34,7 +36,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
     private val interno = MutableStateFlow(EstadoPantalla())
     val estado = interno.asStateFlow()
     private val escuchas = mutableListOf<ListenerRegistration>()
-    private val eventosPorMonitoreado = mutableMapOf<String, List<EventoCompartido>>()
+    private var generacionDeEscuchas = 0
     private var operacion: Job? = null
     private var consulta: Job? = null
     private var visible = false
@@ -96,7 +98,10 @@ class Vista(app: Application) : AndroidViewModel(app) {
         val usuario = interno.value.usuario ?: return
         ejecutar {
             val uid = withContext(Dispatchers.IO) { compartir.autenticar(correo, clave, crear) }
-            interno.update { it.copy(firebaseUid = uid, errorCompartir = "") }
+            interno.update {
+                it.copy(firebaseUid = uid, codigoVinculacion = "", errorCompartir = "", usuariosVinculados = emptyList(),
+                    eventosPorUsuario = emptyMap(), erroresPorUsuario = emptyMap())
+            }
             cargarVinculos(usuario)
             if (crear) "Cuenta Firebase creada y conectada."
             else "Sesión Firebase iniciada."
@@ -104,18 +109,17 @@ class Vista(app: Application) : AndroidViewModel(app) {
     }
 
     fun cerrarSesionFirebase() {
-        escuchas.forEach { it.remove() }
-        escuchas.clear()
-        eventosPorMonitoreado.clear()
+        detenerEscuchas()
         compartir.cerrarSesion()
         interno.update {
-            it.copy(firebaseUid = null, eventosCompartidos = emptyList(), codigoVinculacion = "", errorCompartir = "")
+            it.copy(firebaseUid = null, usuariosVinculados = emptyList(), eventosPorUsuario = emptyMap(),
+                erroresPorUsuario = emptyMap(), codigoVinculacion = "", errorCompartir = "")
         }
     }
 
     fun crearCodigoVinculacion() {
         val usuario = interno.value.usuario ?: return
-        if (usuario.rol != "monitoreado") return
+        if (usuario.rol != "usuario") return
         ejecutar {
             val codigo = withContext(Dispatchers.IO) { compartir.crearCodigo(usuario.numero) }
             interno.update { it.copy(codigoVinculacion = codigo) }
@@ -123,16 +127,17 @@ class Vista(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun aceptarCodigoVinculacion(codigo: String) {
+    fun aceptarCodigoVinculacion(codigo: String, nombre: String, alVincular: () -> Unit) {
         val usuario = interno.value.usuario ?: return
-        if (usuario.rol != "familiar") return
+        if (usuario.rol != "monitor") return
         ejecutar {
-            val monitoreado = withContext(Dispatchers.IO) {
-                compartir.aceptarCodigo(usuario.numero, codigo)
+            val vinculado = withContext(Dispatchers.IO) {
+                compartir.aceptarCodigo(usuario.numero, codigo, nombre)
             }
+            alVincular()
             interno.update { it.copy(errorCompartir = "") }
             cargarVinculos(usuario)
-            "Vínculo creado con el monitoreado $monitoreado."
+            "Usuario vinculado: ${vinculado.nombre}."
         }
     }
 
@@ -208,7 +213,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
                         respuesta
                     }
                     interno.update { it.copy(datos = datos, conectado = true, errorConexion = "") }
-                    if (usuario.rol == "monitoreado" && datos.getBoolean("signal")) {
+                    if (usuario.rol == "usuario" && datos.getBoolean("signal")) {
                         try {
                             guardarRegistro(usuario.numero, datos)
                         } catch (e: CancellationException) { throw e
@@ -255,10 +260,10 @@ class Vista(app: Application) : AndroidViewModel(app) {
 
     internal fun abrirHistorial(mostrar: (ResumenHistorialPulso) -> Unit) {
         val usuario = interno.value.usuario ?: return
-        if (usuario.rol != "monitoreado") return
+        if (usuario.rol != "usuario") return
         ejecutar {
             val registros = withContext(Dispatchers.IO) {
-                check(base.comprobarUsuario(usuario.numero).rol == "monitoreado") { "Acceso denegado" }
+                check(base.comprobarUsuario(usuario.numero).rol == "usuario") { "Acceso denegado" }
                 historial.leer(usuario.numero)
             }
             if (interno.value.usuario?.numero == usuario.numero) mostrar(registros)
@@ -299,7 +304,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
         val usuario = interno.value.usuario ?: return
         ejecutar {
             val equipo = withContext(Dispatchers.IO) {
-                check(base.comprobarUsuario(usuario.numero).rol == "monitoreado") { "Acceso denegado" }
+                check(base.comprobarUsuario(usuario.numero).rol == "usuario") { "Acceso denegado" }
                 base.leerEquipo(usuario.numero)
             }
             avisar("Buscando ubicación hasta 8 segundos…")
@@ -325,42 +330,54 @@ class Vista(app: Application) : AndroidViewModel(app) {
                 interno.update {
                     it.copy(errorCompartir = "El SOS llegó al ESP, pero falta iniciar sesión en Firebase o crear un código de vínculo.")
                 }
-                "SOS publicado en el ESP $ubicacionMensaje; todavía no está compartido con familiares."
+                "SOS publicado en el ESP $ubicacionMensaje; todavía no está compartido con monitores."
             }
         }
     }
 
-    private fun actualizarFirebase(usuario: Usuario) {
+    private suspend fun actualizarFirebase(usuario: Usuario) {
         val uid = compartir.usuarioActualSiConfigurado()
-        interno.update {
-            it.copy(firebaseUid = uid, codigoVinculacion = "", eventosCompartidos = emptyList(), errorCompartir = "")
-        }
-        if (uid != null) cargarVinculos(usuario)
+        interno.update { it.copy(firebaseUid = uid, codigoVinculacion = "", errorCompartir = "") }
+        cargarVinculos(usuario)
     }
 
-    private fun cargarVinculos(usuario: Usuario) {
+    private fun detenerEscuchas() {
+        generacionDeEscuchas++
         escuchas.forEach { it.remove() }
         escuchas.clear()
-        eventosPorMonitoreado.clear()
-        if (usuario.rol != "familiar") {
-            interno.update { it.copy(eventosCompartidos = emptyList()) }
+    }
+
+    private suspend fun cargarVinculos(usuario: Usuario) {
+        detenerEscuchas()
+        val generacion = generacionDeEscuchas
+        if (usuario.rol != "monitor" || interno.value.firebaseUid == null) return
+        val vinculos = try {
+            withContext(Dispatchers.IO) { compartir.restaurarVinculos(usuario.numero) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            interno.update { it.copy(errorCompartir = error.message ?: "No se pudieron abrir los vínculos guardados.") }
             return
         }
-        val vinculos = try {
-            compartir.restaurarVinculos(usuario.numero)
-        } catch (e: Exception) {
-            interno.update { it.copy(errorCompartir = e.message ?: "No se pudieron abrir los vínculos guardados.") }
-            return
+        if (generacion != generacionDeEscuchas) return
+        val usuarios = vinculos.map(VinculoCompartido::usuario)
+        val ids = usuarios.map(UsuarioVinculado::uid).toSet()
+        interno.update {
+            it.copy(usuariosVinculados = usuarios, eventosPorUsuario = it.eventosPorUsuario.filterKeys(ids::contains),
+                erroresPorUsuario = it.erroresPorUsuario.filterKeys(ids::contains))
         }
         vinculos.forEach { vinculo ->
-            val escucha = compartir.observar(vinculo.monitoreado, vinculo.clave, { nuevos ->
-                eventosPorMonitoreado[vinculo.monitoreado] = nuevos
-                interno.update {
-                    it.copy(eventosCompartidos = eventosPorMonitoreado.values.flatten()
-                        .sortedByDescending(EventoCompartido::momento))
+            val uid = vinculo.usuario.uid
+            val escucha = compartir.observar(uid, vinculo.clave, { nuevos ->
+                if (generacion == generacionDeEscuchas) interno.update {
+                    it.copy(eventosPorUsuario = it.eventosPorUsuario + (uid to nuevos),
+                        erroresPorUsuario = it.erroresPorUsuario - uid)
                 }
             }, { error ->
-                interno.update { it.copy(errorCompartir = error) }
+                if (generacion == generacionDeEscuchas) interno.update {
+                    it.copy(eventosPorUsuario = it.eventosPorUsuario - uid,
+                        erroresPorUsuario = it.erroresPorUsuario + (uid to error))
+                }
             })
             escuchas.add(escucha)
         }
@@ -381,7 +398,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
-        escuchas.forEach { it.remove() }
+        detenerEscuchas()
         base.close()
         super.onCleared()
     }

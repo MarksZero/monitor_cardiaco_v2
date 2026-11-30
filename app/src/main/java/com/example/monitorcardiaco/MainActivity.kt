@@ -2,6 +2,10 @@ package com.example.monitorcardiaco
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.PersistableBundle
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -38,6 +42,14 @@ class MainActivity : ComponentActivity() {
     private var indicadorSenal: GradientDrawable? = null
     private var lista: TextView? = null
     private var estadoCompartir: TextView? = null
+    private var codigoGenerado: TextView? = null
+    private var copiarCodigo: Button? = null
+    private var listaVinculados: LinearLayout? = null
+    private var vinculadosVisibles = emptyList<UsuarioVinculado>()
+    private val detalleVinculados = mutableMapOf<String, TextView>()
+    private var seccion: LinearLayout? = null
+    private val contenedor: LinearLayout get() = seccion ?: caja
+    private val formatoEvento = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
     private var pantalla = ""
     private val botones = mutableListOf<Button>()
 
@@ -84,6 +96,11 @@ class MainActivity : ComponentActivity() {
                         estadoSenal = null
                         indicadorSenal = null
                         estadoCompartir = null
+                        codigoGenerado = null
+                        copiarCodigo = null
+                        listaVinculados = null
+                        vinculadosVisibles = emptyList()
+                        detalleVinculados.clear()
                         when (nueva) {
                             "cargando" -> mensaje = texto("Abriendo cuentas…")
                             "registro" -> mostrarRegistro()
@@ -91,24 +108,13 @@ class MainActivity : ComponentActivity() {
                             else -> mostrarUsuario(checkNotNull(estado.usuario))
                         }
                     }
-                    mensaje.text = listOf(estado.mensaje, estado.errorConexion).filter { it.isNotEmpty() }.joinToString("\n")
+                    mensaje.text = listOf(estado.mensaje, estado.errorConexion, estado.errorCompartir)
+                        .filter { it.isNotEmpty() }.joinToString("\n")
                     botones.forEach { it.isEnabled = !estado.ocupado }
                     lista?.text = estado.usuarios.joinToString("\n") {
                         "${it.nombre} · ${it.rol} · ${if (it.activo) "habilitado" else "deshabilitado"}"
                     }
-                    estadoCompartir?.text = buildList {
-                        add(if (estado.firebaseUid == null) "Firebase: sin sesión" else "Firebase: conectado")
-                        if (estado.codigoVinculacion.isNotEmpty()) add("Código (10 minutos, un uso): ${estado.codigoVinculacion}")
-                        if (estado.eventosCompartidos.isNotEmpty()) {
-                            add("Datos y alertas compartidos:")
-                            addAll(estado.eventosCompartidos.map { evento ->
-                                val momento = if (evento.momento == 0L) "reciente" else
-                                    java.text.DateFormat.getDateTimeInstance().format(java.util.Date(evento.momento))
-                                "$momento · ${evento.texto}"
-                            })
-                        }
-                        if (estado.errorCompartir.isNotEmpty()) add(estado.errorCompartir)
-                    }.joinToString("\n")
+                    mostrarEstadoCompartido(estado)
                     mostrarDatos(estado)
                 }
             }
@@ -119,7 +125,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() { modelo.detenerConsulta(); super.onStop() }
 
     private fun texto(contenido: String, tamano: Float = 16f) = TextView(this).apply {
-        text = contenido; textSize = tamano; setPadding(0, 12, 0, 12); caja.addView(this)
+        text = contenido; textSize = tamano; setPadding(0, 12, 0, 12); contenedor.addView(this)
     }
 
     private fun campo(titulo: String, clave: Boolean = false) = EditText(this).apply {
@@ -129,11 +135,42 @@ class MainActivity : ComponentActivity() {
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         // No guardar contraseñas en el estado de restauración de la Activity.
         isSaveEnabled = false
-        caja.addView(this)
+        contenedor.addView(this)
     }
 
     private fun boton(titulo: String, accion: () -> Unit) = Button(this).apply {
-        text = titulo; setOnClickListener { accion() }; caja.addView(this); botones.add(this)
+        text = titulo; setOnClickListener { accion() }; contenedor.addView(this); botones.add(this)
+    }
+
+    private fun cuerpoMenu(titulo: String, padre: LinearLayout, abierto: Boolean = false): LinearLayout {
+        val encabezado = Button(this).apply {
+            isAllCaps = false
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        }
+        val cuerpo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, dp(10), dp(8))
+        }
+        fun desplegar(visible: Boolean) {
+            cuerpo.visibility = if (visible) View.VISIBLE else View.GONE
+            encabezado.text = if (visible) "▾  $titulo" else "▸  $titulo"
+            encabezado.contentDescription = "$titulo, ${if (visible) "expandido" else "contraído"}"
+        }
+        encabezado.setOnClickListener { desplegar(cuerpo.visibility != View.VISIBLE) }
+        desplegar(abierto)
+        padre.addView(encabezado, LinearLayout.LayoutParams(-1, -2))
+        padre.addView(cuerpo, LinearLayout.LayoutParams(-1, -2))
+        return cuerpo
+    }
+
+    private fun menu(titulo: String, abierto: Boolean = false, crearContenido: () -> Unit) {
+        val anterior = seccion
+        seccion = cuerpoMenu(titulo, contenedor, abierto)
+        try {
+            crearContenido()
+        } finally {
+            seccion = anterior
+        }
     }
 
     private fun mostrarRegistro() {
@@ -189,52 +226,60 @@ class MainActivity : ComponentActivity() {
     private fun mostrarUsuario(usuario: Usuario) {
         texto("${usuario.nombre} · ${usuario.rol}", 24f)
         mensaje = texto("")
-        if (usuario.rol == "administrador") mostrarAdministracion()
-        mostrarTarjetaPulso()
-        if (usuario.rol == "monitoreado") {
+        if (usuario.rol == "usuario") {
+            mostrarTarjetaPulso()
             boton("Ver historial") { modelo.abrirHistorial(::mostrarHistorial) }
-        }
-        texto("Conexión con el equipo", 20f)
-        texto("Es independiente del inicio de sesión. Requiere configurar credenciales del ESP y un firmware compatible.")
-        boton("Conectar / probar ESP") {
-            if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED)
-                permisoRed.launch("android.permission.ACCESS_LOCAL_NETWORK")
-            else modelo.conectar()
-        }
-        boton("Desconectar ESP") { modelo.desconectar() }
-        informe = texto("")
-        if (usuario.rol == "monitoreado") {
             boton("Enviar SOS") {
                 permisoUbicacion.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             }
-            texto("SOS se envía aun sin ubicación si el ESP está accesible. Publicación no significa atención del familiar.")
         }
-        if (usuario.rol == "familiar") texto("Mantén esta pantalla abierta para consultar alertas cada 2 segundos. No hay recepción garantizada en segundo plano.")
-        if (usuario.rol == "administrador") {
-            val bajo = campo("Umbral inferior (30–150)")
-            val alto = campo("Umbral superior (60–220)")
-            boton("Guardar umbrales en el ESP") {
-                val inferior = bajo.text.toString().toIntOrNull()
-                val superior = alto.text.toString().toIntOrNull()
-                if (inferior == null || superior == null) modelo.avisar("Escribe ambos umbrales como números")
-                else modelo.guardarUmbrales(inferior, superior)
+        if (usuario.rol == "monitor") {
+            menu("Usuarios vinculados", abierto = true) {
+                listaVinculados = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    .also { contenedor.addView(it) }
             }
         }
-        if (usuario.rol == "monitoreado" || usuario.rol == "familiar") mostrarCompartir(usuario)
-        boton("Generar código de recuperación") {
-            modelo.generarRecuperacion { codigo ->
-                if (!isFinishing && !isDestroyed) {
-                    val dialogo = AlertDialog.Builder(this)
-                        .setTitle("Código de recuperación")
-                        .setMessage("Guárdalo fuera del teléfono. Solo se puede usar una vez.\n\n$codigo")
-                        .setPositiveButton("Entendido", null)
-                        .create()
-                    dialogo.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    dialogo.show()
+        if (usuario.rol == "administrador") {
+            menu("Administrar cuentas", crearContenido = ::mostrarAdministracion)
+            menu("Configurar acceso al ESP", crearContenido = ::mostrarAccesoEsp)
+        }
+        menu("Conexión con el equipo") {
+            if (usuario.rol != "usuario") mostrarTarjetaPulso()
+            boton("Conectar / probar ESP") {
+                if (Build.VERSION.SDK_INT >= 37 && checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED)
+                    permisoRed.launch("android.permission.ACCESS_LOCAL_NETWORK")
+                else modelo.conectar()
+            }
+            boton("Desconectar ESP") { modelo.desconectar() }
+            informe = texto("")
+            if (usuario.rol == "administrador") {
+                val bajo = campo("Umbral inferior (30–150)")
+                val alto = campo("Umbral superior (60–220)")
+                boton("Guardar umbrales en el ESP") {
+                    val inferior = bajo.text.toString().toIntOrNull()
+                    val superior = alto.text.toString().toIntOrNull()
+                    if (inferior == null || superior == null) modelo.avisar("Escribe ambos umbrales como números")
+                    else modelo.guardarUmbrales(inferior, superior)
                 }
             }
         }
-        boton("Cerrar sesión") { modelo.cerrarSesion() }
+        if (usuario.rol == "usuario" || usuario.rol == "monitor") mostrarCompartir(usuario)
+        menu("Seguridad y sesión") {
+            boton("Generar código de recuperación") {
+                modelo.generarRecuperacion { codigo ->
+                    if (!isFinishing && !isDestroyed) {
+                        val dialogo = AlertDialog.Builder(this)
+                            .setTitle("Código de recuperación")
+                            .setMessage("Guárdalo fuera del teléfono. Solo se puede usar una vez.\n\n$codigo")
+                            .setPositiveButton("Entendido", null)
+                            .create()
+                        dialogo.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        dialogo.show()
+                    }
+                }
+            }
+            boton("Cerrar sesión") { modelo.cerrarSesion() }
+        }
     }
 
     private fun dp(valor: Int) = (valor * resources.displayMetrics.density).roundToInt()
@@ -250,7 +295,7 @@ class MainActivity : ComponentActivity() {
                 setStroke(dp(1), Color.argb(55, Color.red(color), Color.green(color), Color.blue(color)))
             }
         }
-        caja.addView(tarjeta, LinearLayout.LayoutParams(-1, -2))
+        contenedor.addView(tarjeta, LinearLayout.LayoutParams(-1, -2))
         tarjeta.addView(TextView(this).apply {
             text = "Pulsaciones"
             textSize = 18f
@@ -319,45 +364,113 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun mostrarCompartir(usuario: Usuario) {
-        texto("Compartir datos cifrados con Firebase", 20f)
-        texto("Usa una cuenta Firebase por persona. Las cuentas locales de esta app no se comparten entre teléfonos.")
-        val correo = campo("Correo de Firebase")
-        val claveFirebase = campo("Contraseña de Firebase", true)
-        boton("Crear cuenta Firebase") {
-            modelo.autenticarFirebase(correo.text.toString(), claveFirebase.text.toString(), true)
-            claveFirebase.text.clear()
-        }
-        boton("Iniciar sesión en Firebase") {
-            modelo.autenticarFirebase(correo.text.toString(), claveFirebase.text.toString(), false)
-            claveFirebase.text.clear()
-        }
-        boton("Cerrar sesión de Firebase") { modelo.cerrarSesionFirebase() }
-        estadoCompartir = texto("Firebase: sin sesión")
-        if (usuario.rol == "monitoreado") {
-            texto("Genera un código y compártelo directamente con el familiar. No lo publiques.")
-            boton("Generar código para familiar") { modelo.crearCodigoVinculacion() }
-            texto("Las mediciones se comparten cifradas cada 10 segundos; el SOS se comparte después de enviarlo al ESP.")
-        } else {
-            val codigo = campo("Código de 16 caracteres del monitoreado")
-            boton("Vincular con monitoreado") {
-                modelo.aceptarCodigoVinculacion(codigo.text.toString())
-                codigo.text.clear()
+        menu("Cuenta Firebase") {
+            estadoCompartir = texto("Firebase: sin sesión")
+            val correo = campo("Correo de Firebase")
+            val clave = campo("Contraseña de Firebase", true)
+            boton("Crear cuenta Firebase") {
+                modelo.autenticarFirebase(correo.text.toString(), clave.text.toString(), true)
+                clave.text.clear()
             }
-            texto("Los datos recibidos se descifran en este teléfono. Mantén esta pantalla abierta para ver eventos nuevos.")
+            boton("Iniciar sesión en Firebase") {
+                modelo.autenticarFirebase(correo.text.toString(), clave.text.toString(), false)
+                clave.text.clear()
+            }
+            boton("Cerrar sesión de Firebase") { modelo.cerrarSesionFirebase() }
+        }
+        if (usuario.rol == "usuario") {
+            menu("Vincular con un monitor") {
+                texto("Envía el código al monitor. Vence en 10 minutos y solo se puede usar una vez.")
+                boton("Generar código") { modelo.crearCodigoVinculacion() }
+                codigoGenerado = texto("").apply {
+                    setTextIsSelectable(true)
+                    visibility = View.GONE
+                }
+                copiarCodigo = boton("Copiar código") {
+                    val codigo = modelo.estado.value.codigoVinculacion
+                    if (codigo.isNotEmpty()) {
+                        val clip = ClipData.newPlainText("Código de vinculación", codigo)
+                        clip.description.extras = PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                        modelo.avisar("Código copiado.")
+                    }
+                }.apply { visibility = View.GONE }
+            }
+        } else {
+            menu("Vincular un usuario") {
+                val nombre = campo("Nombre para identificar al usuario")
+                val codigo = campo("Código de vinculación (16 caracteres)")
+                boton("Pegar código") {
+                    val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+                    val copiado = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString().orEmpty()
+                    if (copiado.isBlank()) modelo.avisar("No hay un código copiado.")
+                    else {
+                        codigo.setText(normalizarCodigoVinculacion(copiado))
+                        codigo.setSelection(codigo.length())
+                    }
+                }
+                boton("Vincular usuario") {
+                    modelo.aceptarCodigoVinculacion(codigo.text.toString(), nombre.text.toString()) {
+                        codigo.text.clear()
+                        nombre.text.clear()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mostrarEstadoCompartido(estado: EstadoPantalla) {
+        estadoCompartir?.text = if (estado.firebaseUid == null) "Firebase: sin sesión" else "Firebase: conectado"
+        val tieneCodigo = estado.codigoVinculacion.isNotEmpty()
+        codigoGenerado?.apply {
+            if (text.toString() != estado.codigoVinculacion) text = estado.codigoVinculacion
+            visibility = if (tieneCodigo) View.VISIBLE else View.GONE
+        }
+        copiarCodigo?.visibility = if (tieneCodigo) View.VISIBLE else View.GONE
+        val lista = listaVinculados ?: return
+        if (vinculadosVisibles != estado.usuariosVinculados || lista.childCount == 0) {
+            lista.removeAllViews()
+            detalleVinculados.clear()
+            vinculadosVisibles = estado.usuariosVinculados
+            for (vinculado in vinculadosVisibles) {
+                val cuerpo = cuerpoMenu(vinculado.nombre, lista)
+                detalleVinculados[vinculado.uid] = TextView(this).apply {
+                    setPadding(0, dp(8), 0, dp(8))
+                    cuerpo.addView(this)
+                }
+            }
+        }
+        if (vinculadosVisibles.isEmpty()) {
+            val vacio = lista.getChildAt(0) as? TextView ?: TextView(this).also { lista.addView(it) }
+            vacio.text = if (estado.firebaseUid == null) "Inicia sesión en Firebase para ver tus usuarios."
+                else "Todavía no hay usuarios vinculados."
+        }
+        for ((uid, detalle) in detalleVinculados) {
+            val eventos = estado.eventosPorUsuario[uid]
+            val contenido = estado.erroresPorUsuario[uid] ?: when {
+                eventos == null -> "Cargando mediciones y alertas…"
+                eventos.isEmpty() -> "Aún no hay mediciones ni alertas compartidas."
+                else -> eventos.joinToString("\n") { evento ->
+                    val momento = if (evento.momento == 0L) "Reciente" else formatoEvento.format(Date(evento.momento))
+                    "$momento · ${evento.texto}"
+                }
+            }
+            if (detalle.text.toString() != contenido) detalle.text = contenido
         }
     }
 
     private fun mostrarAdministracion() {
-        texto("Cuentas de este teléfono", 20f)
         lista = texto("")
         val nombre = campo("Nombre de cuenta")
         val clave = campo("Contraseña nueva; vacía conserva la anterior", true)
         val selector = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, roles)
-            setSelection(roles.indexOf("familiar"))
-            caja.addView(this)
+            setSelection(roles.indexOf("monitor"))
+            contenedor.addView(this)
         }
-        val activo = CheckBox(this).apply { text = "Cuenta habilitada"; isChecked = true; caja.addView(this) }
+        val activo = CheckBox(this).apply { text = "Cuenta habilitada"; isChecked = true; contenedor.addView(this) }
         boton("Cargar cuenta para editar") {
             val usuario = modelo.estado.value.usuarios.find { it.nombre == nombre.text.toString().trim().lowercase(Locale.ROOT) }
             if (usuario == null) modelo.avisar("No existe esa cuenta")
@@ -376,8 +489,10 @@ class MainActivity : ComponentActivity() {
                 .setPositiveButton("Eliminar") { _, _ -> modelo.eliminarUsuario(usuario.numero) }.show()
         }
         texto("Para desbloquear otra cuenta, asígnale una contraseña nueva y guarda. Genera tu código de recuperación antes de cerrar sesión.")
-        texto("Configurar acceso al ESP para una cuenta", 20f)
-        texto("Las credenciales deben existir previamente en un firmware con autenticación. El firmware del informe aún no las admite.")
+    }
+
+    private fun mostrarAccesoEsp() {
+        texto("Las credenciales deben existir previamente en un firmware con autenticación.")
         val destino = campo("Nombre de la cuenta local")
         val ip = campo("IPv4 privada del ESP")
         val usuarioEsp = campo("Usuario del ESP")

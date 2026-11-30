@@ -15,21 +15,25 @@ import java.util.Locale
 
 data class Usuario(val numero: Long, val nombre: String, val rol: String, val activo: Boolean)
 
-val roles = listOf("administrador", "monitoreado", "familiar")
+val roles = listOf("administrador", "usuario", "monitor")
 fun rolDelEquipo(rol: String) = when (rol) {
     "administrador" -> "admin"
-    "monitoreado" -> "patient"
-    "familiar" -> "family"
+    "usuario" -> "patient"
+    "monitor" -> "family"
     else -> error("Rol desconocido")
 }
 
-class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenHelper(contexto, archivo, null, 3,
+class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenHelper(contexto, archivo, null, 4,
     DatabaseErrorHandler { throw SQLiteDatabaseCorruptException("Base dañada. No se borraron las cuentas; requiere recuperación.") }) {
     override fun onCreate(base: SQLiteDatabase) {
+        crearTablaUsuarios(base)
+    }
+
+    private fun crearTablaUsuarios(base: SQLiteDatabase) {
         base.execSQL("""CREATE TABLE usuarios (
             numero INTEGER PRIMARY KEY AUTOINCREMENT,
             nombre TEXT NOT NULL UNIQUE,
-            rol TEXT NOT NULL CHECK(rol IN ('administrador','monitoreado','familiar')),
+            rol TEXT NOT NULL CHECK(rol IN ('administrador','usuario','monitor')),
             activo INTEGER NOT NULL CHECK(activo IN (0,1)),
             sal TEXT NOT NULL, resumen TEXT NOT NULL, vueltas INTEGER NOT NULL,
             equipo TEXT,
@@ -38,13 +42,34 @@ class BaseDatos(contexto: Context, archivo: String = "cuentas.db") : SQLiteOpenH
     }
 
     override fun onUpgrade(base: SQLiteDatabase, anterior: Int, nueva: Int) {
-        check(anterior in 1..2 && nueva == 3) {
+        check(anterior in 1..3 && nueva == 4) {
             "Falta definir la migración de la base de datos. No se borraron las cuentas."
         }
-        base.execSQL("ALTER TABLE usuarios ADD COLUMN fallos INTEGER NOT NULL DEFAULT 0 CHECK(fallos BETWEEN 0 AND 3)")
-        base.execSQL("ALTER TABLE usuarios ADD COLUMN recuperacion TEXT")
-        // El contador anterior era global y no se puede atribuir a ninguna cuenta.
-        base.execSQL("DROP TABLE intentos")
+        if (anterior < 3) {
+            base.execSQL("ALTER TABLE usuarios ADD COLUMN fallos INTEGER NOT NULL DEFAULT 0 CHECK(fallos BETWEEN 0 AND 3)")
+            base.execSQL("ALTER TABLE usuarios ADD COLUMN recuperacion TEXT")
+            base.execSQL("DROP TABLE intentos")
+        }
+        base.execSQL("ALTER TABLE usuarios RENAME TO usuarios_anteriores")
+        crearTablaUsuarios(base)
+        base.execSQL("""
+            INSERT INTO usuarios (numero,nombre,rol,activo,sal,resumen,vueltas,equipo,fallos,recuperacion)
+            SELECT numero,nombre,
+                CASE rol WHEN 'monitoreado' THEN 'usuario' WHEN 'familiar' THEN 'monitor' ELSE rol END,
+                activo,sal,resumen,vueltas,equipo,fallos,recuperacion
+            FROM usuarios_anteriores
+        """.trimIndent())
+        // Los archivos cifrados se identifican por número de cuenta. No reutilizar IDs eliminados.
+        base.execSQL("""
+            INSERT INTO sqlite_sequence (name,seq)
+            SELECT 'usuarios', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='usuarios')
+        """.trimIndent())
+        base.execSQL("""
+            UPDATE sqlite_sequence
+            SET seq=MAX(seq, COALESCE((SELECT seq FROM sqlite_sequence WHERE name='usuarios_anteriores'), 0))
+            WHERE name='usuarios'
+        """.trimIndent())
+        base.execSQL("DROP TABLE usuarios_anteriores")
     }
 
     @Synchronized

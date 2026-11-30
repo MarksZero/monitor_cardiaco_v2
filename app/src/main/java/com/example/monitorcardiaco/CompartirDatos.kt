@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -21,8 +22,9 @@ import javax.crypto.spec.SecretKeySpec
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class EventoCompartido(val monitoreado: String, val texto: String, val momento: Long)
-data class VinculoCompartido(val monitoreado: String, val clave: ByteArray)
+data class EventoCompartido(val texto: String, val momento: Long)
+data class UsuarioVinculado(val uid: String, val nombre: String)
+data class VinculoCompartido(val usuario: UsuarioVinculado, val clave: ByteArray)
 
 class CompartirDatos(private val contexto: Context) {
     private val aplicacion: FirebaseApp
@@ -82,24 +84,27 @@ class CompartirDatos(private val contexto: Context) {
         return codigo
     }
 
-    suspend fun aceptarCodigo(numeroLocal: Long, codigoIngresado: String): String {
-        checkNotNull(usuarioActual()) { "Inicia sesión en Firebase primero." }
-        val codigo = codigoIngresado.filterNot(Char::isWhitespace).uppercase()
+    suspend fun aceptarCodigo(numeroLocal: Long, codigoIngresado: String, nombreIngresado: String): UsuarioVinculado {
+        val monitorUid = checkNotNull(usuarioActual()) { "Inicia sesión en Firebase primero." }
+        val nombre = nombreIngresado.trim()
+        require(nombre.length in 1..40) { "Escribe un nombre de hasta 40 caracteres para identificar al usuario." }
+        val codigo = normalizarCodigoVinculacion(codigoIngresado)
         require(codigo.matches(Regex("[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{16}"))) {
             "El código debe tener 16 caracteres."
         }
         val resultado = funciones.getHttpsCallable("redimirCodigoVinculacion")
             .call(mapOf("code" to codigo))
             .esperar().data as? Map<*, *> ?: error("Respuesta inválida al aceptar el vínculo.")
-        val monitoreado = resultado["ownerUid"] as? String ?: error("La invitación no identifica al monitoreado.")
+        val usuarioUid = resultado["ownerUid"] as? String ?: error("La invitación no identifica al usuario.")
         val invitacion = resultado["inviteId"] as? String ?: error("La invitación no es válida.")
-        val documento = firestore.collection("users").document(monitoreado)
+        val documento = firestore.collection("users").document(usuarioUid)
             .collection("invites").document(invitacion).get().esperar()
         val envoltura = documento.get("wrappedKey") as? Map<*, *>
             ?: error("No se encontró la clave cifrada del vínculo.")
         val clave = CodigoVinculacion.desenvolver(envoltura, codigo)
-        AlmacenCompartido(contexto, numeroLocal).guardarVinculo(monitoreado, clave)
-        return monitoreado
+        val vinculo = UsuarioVinculado(usuarioUid, nombre)
+        AlmacenCompartido(contexto, numeroLocal).guardarVinculo(vinculo, monitorUid, clave)
+        return vinculo
     }
 
     suspend fun publicar(uid: String, clave: ByteArray, tipo: String, contenido: JSONObject) {
@@ -117,12 +122,12 @@ class CompartirDatos(private val contexto: Context) {
     }
 
     fun observar(
-        monitoreado: String,
+        usuarioUid: String,
         clave: ByteArray,
         alCambiar: (List<EventoCompartido>) -> Unit,
         alFallar: (String) -> Unit
     ): ListenerRegistration {
-        return firestore.collection("users").document(monitoreado).collection("events")
+        return firestore.collection("users").document(usuarioUid).collection("events")
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(100)
             .addSnapshotListener { instantanea, error ->
@@ -137,8 +142,7 @@ class CompartirDatos(private val contexto: Context) {
                             .put("ciphertext", documento.getString("ciphertext"))
                         val claro = JSONObject(CodigoVinculacion.descifrar(clave, cifrado))
                         EventoCompartido(
-                            monitoreado,
-                            claro.getString("type") + ": " + claro.getJSONObject("content").toString(),
+                            descripcionEvento(claro),
                             documento.getTimestamp("createdAt")?.toDate()?.time ?: 0L
                         )
                     }
@@ -150,8 +154,24 @@ class CompartirDatos(private val contexto: Context) {
     }
 
     fun restaurarVinculos(numeroLocal: Long): List<VinculoCompartido> =
-        AlmacenCompartido(contexto, numeroLocal).leerVinculos()
+        AlmacenCompartido(contexto, numeroLocal).leerVinculos(checkNotNull(usuarioActual()))
+
+    private fun descripcionEvento(evento: JSONObject): String {
+        val contenido = evento.getJSONObject("content")
+        return when (evento.getString("type")) {
+            "medicion" -> "${contenido.getInt("bpm")} BPM"
+            "sos" -> if (contenido.has("lat") && contenido.has("lon")) {
+                val lugar = "${contenido.getDouble("lat")}, ${contenido.getDouble("lon")}"
+                val precision = if (contenido.has("accuracy")) " (±${contenido.getDouble("accuracy")} m)" else ""
+                "SOS · $lugar$precision"
+            } else "SOS · Sin ubicación"
+            else -> "Evento compartido"
+        }
+    }
 }
+
+internal fun normalizarCodigoVinculacion(texto: String): String =
+    texto.filterNot { it.isWhitespace() || it == '-' }.uppercase(Locale.ROOT)
 
 private class AlmacenCompartido(contexto: Context, private val numero: Long) {
     private val archivo = AtomicFile(File(contexto.filesDir, "compartir-$numero.json"))
@@ -171,21 +191,40 @@ private class AlmacenCompartido(contexto: Context, private val numero: Long) {
     }
 
     @Synchronized
-    fun guardarVinculo(monitoreado: String, clave: ByteArray) {
+    fun guardarVinculo(usuario: UsuarioVinculado, monitorUid: String, clave: ByteArray) {
         val datos = leerJson()
         val vinculos = datos.optJSONObject("links") ?: JSONObject()
-        vinculos.put(monitoreado, Seguridad.cifrar(Base64.getEncoder().encodeToString(clave), numero))
+        val identificador = "$monitorUid:${usuario.uid}"
+        val vinculo = JSONObject()
+            .put("uid", usuario.uid)
+            .put("nombre", usuario.nombre)
+            .put("clave", Base64.getEncoder().encodeToString(clave))
+        vinculos.put(identificador, Seguridad.cifrar(vinculo.toString(), numero))
+        vinculos.remove(usuario.uid)
         datos.put("links", vinculos)
         guardarJson(datos)
     }
 
     @Synchronized
-    fun leerVinculos(): List<VinculoCompartido> {
+    fun leerVinculos(monitorUid: String): List<VinculoCompartido> {
         val vinculos = leerJson().optJSONObject("links") ?: return emptyList()
-        return vinculos.keys().asSequence().map { uid ->
-            val clave = Base64.getDecoder().decode(Seguridad.descifrar(vinculos.getString(uid), numero))
-            VinculoCompartido(uid, clave)
-        }.toList()
+        return vinculos.keys().asSequence()
+            .filter { id ->
+                if (':' in id) id.startsWith("$monitorUid:") else !vinculos.has("$monitorUid:$id")
+            }
+            .map { id ->
+                val claro = Seguridad.descifrar(vinculos.getString(id), numero)
+                if (':' in id) {
+                    val datos = JSONObject(claro)
+                    val usuario = UsuarioVinculado(datos.getString("uid"), datos.getString("nombre"))
+                    VinculoCompartido(usuario, Base64.getDecoder().decode(datos.getString("clave")))
+                } else {
+                    // Los vínculos antiguos guardaban únicamente la clave.
+                    VinculoCompartido(UsuarioVinculado(id, "Usuario ${id.takeLast(8)}"), Base64.getDecoder().decode(claro))
+                }
+            }
+            .sortedWith(compareBy<VinculoCompartido> { it.usuario.nombre.lowercase(Locale.ROOT) }.thenBy { it.usuario.uid })
+            .toList()
     }
 
     private fun leerJson(): JSONObject {
