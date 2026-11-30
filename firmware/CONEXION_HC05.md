@@ -39,6 +39,26 @@ Todo se encuentra en `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`. No ne
 
 Durante el monitoreo, el HC-05 funciona en modo datos a 9600 y el XD-58D se lee desde A0. El Monitor Serie funciona a 115200.
 
+## Wi-Fi del ESP8266 (sin quitar Bluetooth)
+
+El sketch `CardioMonitor_HC05.ino` soporta **Wi-Fi y HC-05 en paralelo** al usar `MODO_AT = false`.
+El nombre del hotspot configurado en código es **`A55 de marks`**. El hotspot del teléfono debe emitir en **2,4 GHz**; ESP8266 no admite 5 GHz.
+
+### Configurar la contraseña por USB
+
+La contraseña del hotspot **no está escrita en el repositorio**. Para guardarla una sola vez:
+
+1. Abre `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`, deja `MODO_AT = false`, instala ArduinoJson 7 y carga el sketch con Arduino IDE seleccionando **NodeMCU 1.0 (ESP-12E Module)**.
+2. Abre Monitor Serie a **115200 baudios** con **Nueva línea** o **Ambos NL y CR**.
+3. Escribe `WIFI CLAVE <contraseña-del-hotspot>`, reemplazando la parte entre ángulos por la clave real; no escribas los ángulos.
+4. Enciende el hotspot; envía `WIFI IP`. El dispositivo mostrará **su propia IP**, que es la que necesitas introducir en Android.
+5. En la aplicación, como administrador local, abre **Configurar acceso al ESP** y asigna a la cuenta Usuario la IP del **ESP8266**, no la del notebook ni la del móvil. Introduce el nombre y token de la cuenta `esp_usuario` configurada en `CUENTAS`. Guarda y entra con el perfil Usuario.
+6. Usa **Conectar / probar ESP**. En modo Wi-Fi la app accede a HTTP puerto 80 y espera las rutas `/status`, `/config` y `/alert`. Para Bluetooth selecciona después el dispositivo HC-05 emparejado en lugar de la IP.
+
+El ESP8266 guarda la conexión Wi-Fi en su flash y la reutiliza después de reiniciar. Si cambias de hotspot, ajusta `WIFI_SSID` en el sketch, vuelve a cargarlo y ejecuta `WIFI CLAVE` para la nueva clave.
+
+**Seguridad:** los comandos HTTP del ESP usan autenticación por token pero viajan sin cifrado TLS, por lo que solo deben usarse en una red privada de pruebas de confianza. No abras el puerto 80 del ESP hacia Internet. La conexión de los teléfonos a Firebase es independiente de la conexión Wi-Fi/Bluetooth al ESP.
+
 ## Preparar la app y el firmware
 
 1. Abre `CardioMonitor_HC05/CardioMonitor_HC05.ino` con Arduino IDE, selecciona **NodeMCU 1.0 (ESP-12E Module)** e instala **ArduinoJson 7**. Coloca un token hexadecimal propio de 64 caracteres en la cuenta `esp_usuario`. Para cambiar umbrales desde el administrador, configura un token diferente en `esp_admin`. Carga el sketch.
