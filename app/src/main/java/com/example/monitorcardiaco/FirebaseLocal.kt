@@ -8,6 +8,7 @@ import com.google.firebase.firestore.MemoryCacheSettings
 internal object FirebaseLocal {
     private var configurado = false
 
+    @Synchronized
     fun configurar() {
         val host = BuildConfig.FIREBASE_LOCAL_HOST
         if (configurado) return
