@@ -1,12 +1,17 @@
 // Arduino IDE: NodeMCU 1.0 (ESP-12E Module) y ArduinoJson 7.
 // XD-58D: VCC a 3V3, GND a GND y señal a A0 (verifica el rango de A0 de tu placa).
 // =================== AJUSTES QUE PUEDES CAMBIAR ===================
-// true: configurar HC-05 con comandos AT; false: funcionamiento normal.
-// Para modo AT, inicia el HC-05 con KEY/EN activo segun el modulo.
+// Bluetooth HC-05: el modo normal ya esta listo para recibir peticiones.
+// SOLO la primera vez, cambia MODO_AT=true para configurar automaticamente
+// nombre, PIN, rol esclavo y velocidad. Debes iniciar FISICAMENTE el HC-05
+// en modo AT (KEY/EN o boton al alimentar el modulo, segun su version).
+// Al terminar, devuelve MODO_AT=false y carga este MISMO archivo.
 constexpr bool MODO_AT = false;
 constexpr unsigned long VELOCIDAD_USB = 115200;
 constexpr unsigned long VELOCIDAD_AT = 38400;
 constexpr unsigned long VELOCIDAD_DATOS = 9600;
+constexpr char BT_NOMBRE[] = "CardioMonitor"; // Nombre a mostrar en Android tras configurar AT.
+constexpr char BT_PIN[] = "6382";             // PIN deseado; no cambia sin modo AT real.
 // <<< CAMBIAR AQUI si cambia el nombre del hotspot (solo 2.4 GHz).
 constexpr char WIFI_SSID[] = "A55 de marks";
 // La clave WiFi se configura una vez por USB, no se guarda en GitHub.
@@ -52,6 +57,8 @@ JsonDocument solicitud;
 char trama[512];
 size_t longitudTrama = 0;
 bool tramaExcedida = false;
+uint32_t solicitudesBtValidas = 0;
+uint32_t ultimaSolicitudBt = 0;
 
 uint32_t ultimaMuestra = 0;
 uint32_t ultimoPico = 0;
@@ -297,7 +304,16 @@ void recibirSos() {
 
 void procesarSolicitud() {
   const char* ruta = solicitud["path"] | "";
-  if (strcmp(ruta, "/status") == 0) consultarEstado();
+  // Prueba del enlace desde una terminal Bluetooth SPP, sin necesitar tokens.
+  // Envia {"path":"/ping"} seguido de Nueva linea (LF).
+  if (strcmp(ruta, "/ping") == 0 && !respuestaWifi) {
+    JsonDocument doc;
+    doc["ok"] = true;
+    doc["device"] = "CardioMonitor";
+    doc["transport"] = "bluetooth";
+    responder(200, doc);
+  }
+  else if (strcmp(ruta, "/status") == 0) consultarEstado();
   else if (strcmp(ruta, "/config") == 0) guardarUmbrales();
   else if (strcmp(ruta, "/alert") == 0) recibirSos();
   else errorHttp(404, "ruta_no_encontrada");
@@ -312,6 +328,8 @@ void procesarTrama() {
     errorHttp(400, "json_invalido");
     return;
   }
+  solicitudesBtValidas++;
+  ultimaSolicitudBt = millis();
   procesarSolicitud();
 }
 
@@ -383,6 +401,18 @@ void atenderUsb() {
           ultimoReintento = millis();
           Serial.println(F("WiFi guardado. Conectando..."));
         }
+      } else if (comandoUsb == "BT INFO") {
+        Serial.print(F("Nombre de emparejamiento objetivo: ")); Serial.println(BT_NOMBRE);
+        Serial.println(F("PIN objetivo: configurar por AT; no verificable en modo datos."));
+        Serial.println(F("HC-05: UART 9600, TXD->D5, RXD->D6, KEY inactivo."));
+        Serial.println(F("La direccion MAC pertenece al HC-05, no al ESP8266."));
+        Serial.print(F("Solicitudes SPP validas desde arranque: ")); Serial.println(solicitudesBtValidas);
+        if (solicitudesBtValidas != 0) {
+          Serial.print(F("Ultima solicitud hace (ms): ")); Serial.println(millis() - ultimaSolicitudBt);
+        } else {
+          Serial.println(F("Aun no se recibieron peticiones; no implica fallo fisico."));
+        }
+        Serial.println(F("Prueba Android SPP: enviar {\\\"path\\\":\\\"/ping\\\"} con LF."));
       } else if (comandoUsb == "WIFI IP") {
         if (WiFi.status() == WL_CONNECTED) {
           Serial.print(F("SSID: ")); Serial.println(WiFi.SSID());
@@ -391,7 +421,7 @@ void atenderUsb() {
           Serial.println(F("WiFi sin conexion. Revisa hotspot 2,4 GHz."));
         }
       } else {
-        Serial.println(F("Comandos: WIFI CLAVE <clave> / WIFI IP"));
+        Serial.println(F("Comandos: WIFI CLAVE <clave> / WIFI IP / BT INFO"));
       }
       comandoUsb = "";
     } else if (comandoUsb.length() < 100 && c >= 32 && c <= 126) {
@@ -421,15 +451,91 @@ void atenderWifi() {
   }
 }
 
+// Con HC-05 en modo AT, configura automaticamente los valores compatibles
+// con el protocolo SPP de Android. Una respuesta "OK" es necesaria por paso.
+bool comandoAT(const String& comando, uint32_t limiteMs = 1300) {
+  while (bluetooth.available()) bluetooth.read();
+  bluetooth.print(comando);
+  bluetooth.print("\r\n");
+  String respuesta;
+  const uint32_t comienzo = millis();
+  while (millis() - comienzo < limiteMs) {
+    while (bluetooth.available()) {
+      const char dato = static_cast<char>(bluetooth.read());
+      if (respuesta.length() < 120) respuesta += dato;
+    }
+    if (respuesta.indexOf("OK") >= 0) {
+      Serial.print(F("OK: "));
+      Serial.println(comando.substring(0, comando.indexOf('=') < 0 ?
+          comando.length() : comando.indexOf('=')));
+      return true;
+    }
+    if (respuesta.indexOf("ERROR") >= 0 || respuesta.indexOf("FAIL") >= 0) break;
+    delay(5);
+  }
+  Serial.print(F("NO confirmado: "));
+  Serial.println(comando);
+  if (respuesta.length()) {
+    Serial.print(F("Respuesta HC-05: "));
+    Serial.println(respuesta);
+  }
+  return false;
+}
+
+bool configurarHc05() {
+  // Algunas variantes de HC-05 usan AT a 9600 en vez de 38400.
+  const unsigned long candidatos[] = {VELOCIDAD_AT, 9600};
+  bool detectado = false;
+  for (unsigned long velocidad : candidatos) {
+    bluetooth.end();
+    bluetooth.begin(velocidad);
+    delay(250);
+    Serial.print(F("Buscando modo AT a "));
+    Serial.print(velocidad);
+    Serial.println(F(" baudios..."));
+    if (comandoAT("AT", 1600)) {
+      detectado = true;
+      break;
+    }
+  }
+
+  if (!detectado) {
+    Serial.println(F("ERROR: HC-05 sin respuesta AT. No se cambio su configuracion."));
+    Serial.println(F("Comprueba RX=D5, TX=D6, GND compartido y modo AT fisico."));
+    Serial.println(F("El LED rapido normalmente indica modo de datos, no AT completo."));
+    Serial.println(F("Puedes enviar AT manualmente; a continuacion hay un puente serie."));
+    return false;
+  }
+
+  // UART se configura al final para no perder comunicacion en medio.
+  const bool rol = comandoAT("AT+ROLE=0");
+  const bool nombre = comandoAT(String("AT+NAME=") + BT_NOMBRE);
+  bool pin = comandoAT(String("AT+PSWD=") + BT_PIN);
+  if (!pin) pin = comandoAT(String("AT+PSWD=\\\"") + BT_PIN + "\\\"");
+  const bool velocidad = comandoAT("AT+UART=9600,0,0");
+  const bool completo = rol && nombre && pin && velocidad;
+  if (completo) {
+    Serial.println(F("HC-05 CONFIGURADO. Objetivo: CardioMonitor / PIN 6382 / 9600."));
+    Serial.println(F("Apaga HC-05; desactiva KEY, cambia MODO_AT=false y recarga."));
+  } else {
+    Serial.println(F("Configuracion PARCIAL. Revisa NO confirmado; el firmware AT varia."));
+    Serial.println(F("No presupongas que nombre o PIN cambiaron. Puedes enviar comandos manuales."));
+  }
+  return completo;
+}
+
 void setup() {
   Serial.begin(VELOCIDAD_USB);
   bluetooth.begin(MODO_AT ? VELOCIDAD_AT : VELOCIDAD_DATOS);
   if (MODO_AT) {
-    Serial.println(F("Modo AT: 115200 USB, 38400 HC-05; ambos NL y CR."));
-    Serial.println(F("Comandos: AT, AT+PSWD?, AT+PSWD=6382, AT+UART=9600,0,0."));
+    Serial.println(F("CONFIGURACION HC-05: necesita modo AT fisico en el modulo."));
+    configurarHc05();
+    Serial.println(F("Monitor Serie: 115200, Ambos NL y CR. Puente AT manual disponible."));
     return;
   }
-  Serial.println(F("CardioMonitor: Bluetooth HC-05 en modo datos."));
+  Serial.println(F("CardioMonitor: HC-05 listo por UART a 9600 (modo datos)."));
+  Serial.println(F("No necesita comandos AT si ya lo puedes emparejar."));
+  Serial.println(F("Por USB escribe BT INFO para ver instrucciones de prueba SPP."));
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
