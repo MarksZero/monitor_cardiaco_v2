@@ -42,8 +42,14 @@ internal class MonitoreoServicio : Service() {
                 .edit().putLong(CUENTA, numero).apply()
             val intento = Intent(contexto, MonitoreoServicio::class.java)
                 .putExtra(CUENTA, numero)
-            if (Build.VERSION.SDK_INT >= 26) contexto.startForegroundService(intento)
-            else contexto.startService(intento)
+            try {
+                if (Build.VERSION.SDK_INT >= 26) contexto.startForegroundService(intento)
+                else contexto.startService(intento)
+            } catch (error: Exception) {
+                contexto.getSharedPreferences(PREFERENCIAS, Context.MODE_PRIVATE)
+                    .edit().remove(CUENTA).apply()
+                throw error
+            }
         }
 
         fun detener(contexto: Context) {
