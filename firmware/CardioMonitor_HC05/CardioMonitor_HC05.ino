@@ -73,6 +73,8 @@ uint16_t intervalos[4] = {};
 uint8_t cantidad = 0;
 uint8_t siguiente = 0;
 int bpm = 0;
+int adcMin = 1023;
+int adcMax = 0;
 int umbralBajo = 50;
 int umbralAlto = 120;
 uint8_t fueraDeRango = 0;
@@ -143,6 +145,9 @@ void tomarMuestra(uint32_t ahora) {
   }
 
   const float lectura = analogRead(PIN_PULSO);
+  adcMin = min(adcMin, (int)lectura);
+  adcMax = max(adcMax, (int)lectura);
+
   if (!filtroIniciado) {
     nivelBase = lectura;
     filtroIniciado = true;
@@ -565,7 +570,11 @@ void loop() {
   atenderWifi();
   if (ahora - ultimoInforme >= 2000) {
     ultimoInforme = ahora;
-    Serial.printf("BPM: %d | amplitud: %.1f\n", bpm, envolvente);
+    Serial.printf(
+    "BPM: %d | ADC min: %d | ADC max: %d | variacion: %d | amplitud: %.1f\n",
+    bpm, adcMin, adcMax, adcMax - adcMin, envolvente);
+    adcMin = 1023;
+    adcMax = 0;
   }
   yield();
 }
