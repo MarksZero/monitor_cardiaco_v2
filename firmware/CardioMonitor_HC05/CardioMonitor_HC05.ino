@@ -412,7 +412,7 @@ void atenderUsb() {
         } else {
           Serial.println(F("Aun no se recibieron peticiones; no implica fallo fisico."));
         }
-        Serial.println(F("Prueba Android SPP: enviar {\\\"path\\\":\\\"/ping\\\"} con LF."));
+        Serial.println(F("Prueba Bluetooth SPP: envia {path:/ping} como JSON valido con LF."));
       } else if (comandoUsb == "WIFI IP") {
         if (WiFi.status() == WL_CONNECTED) {
           Serial.print(F("SSID: ")); Serial.println(WiFi.SSID());
