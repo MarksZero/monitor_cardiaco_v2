@@ -105,7 +105,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
                     eventosPorUsuario = emptyMap(), erroresPorUsuario = emptyMap())
             }
             if (usuario.rol == "usuario") {
-                SincronizacionPendientes.alIniciarFirebase(getApplication(), usuario.numero, uid)
+                SincronizacionPendientes.alIniciarFirebase(getApplication<Application>(), usuario.numero, uid)
             }
             cargarVinculos(usuario)
             if (crear) "Cuenta Firebase creada y conectada."
@@ -129,7 +129,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
             interno.update { it.copy(estadoVinculacion = "Generando código…", codigoVinculacion = "") }
             try {
                 val codigo = withContext(Dispatchers.IO) { compartir.crearCodigo(usuario.numero) }
-                SincronizacionPendientes.programarAhora(getApplication(), usuario.numero)
+                SincronizacionPendientes.programarAhora(getApplication<Application>(), usuario.numero)
                 interno.update { it.copy(codigoVinculacion = codigo, estadoVinculacion = "Código listo para copiar.") }
                 "Código creado. Vence en 10 minutos y solo se puede usar una vez."
             } catch (error: CancellationException) {
@@ -263,7 +263,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
                             ultimoRegistroCompartido = System.currentTimeMillis()
                             try {
                                 SincronizacionPendientes.encolar(
-                                    getApplication(), usuario.numero, "medicion",
+                                    getApplication<Application>(), usuario.numero, "medicion",
                                     JSONObject().put("bpm", datos.getInt("bpm")).put("signal", true)
                                 )
                                 interno.update { it.copy(errorCompartir = "") }
@@ -316,7 +316,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
     }
 
     fun desconectar() {
-        MonitoreoServicio.detener(getApplication())
+        MonitoreoServicio.detener(getApplication<Application>())
         consultar = false
         consulta?.cancel(); consulta = null
         bluetooth.cerrar()
@@ -364,14 +364,14 @@ class Vista(app: Application) : AndroidViewModel(app) {
             // cierre de la app y mantiene su ID en todos los reintentos.
             avisar("Guardando SOS de forma segura…")
             val pendiente = SincronizacionPendientes.encolar(
-                getApplication(), usuario.numero, "sos", cuerpo
+                getApplication<Application>(), usuario.numero, "sos", cuerpo
             )
             avisar("Intentando entregar SOS al monitor…")
             val firebaseConfirmado = try {
                 withTimeoutOrNull(13000L) {
-                    SincronizacionPendientes.enviar(getApplication(), usuario.numero)
+                    SincronizacionPendientes.enviar(getApplication<Application>(), usuario.numero)
                     withContext(Dispatchers.IO) {
-                        !ColaPendientes(getApplication(), usuario.numero).contiene(pendiente.id)
+                        !ColaPendientes(getApplication<Application>(), usuario.numero).contiene(pendiente.id)
                     }
                 } == true
             } catch (e: CancellationException) {
@@ -410,6 +410,9 @@ class Vista(app: Application) : AndroidViewModel(app) {
     private suspend fun actualizarFirebase(usuario: Usuario) {
         val uid = compartir.usuarioActualSiConfigurado()
         interno.update { it.copy(firebaseUid = uid, codigoVinculacion = "", estadoVinculacion = "", errorCompartir = "") }
+        if (usuario.rol == "usuario" && uid != null) {
+            SincronizacionPendientes.alIniciarFirebase(getApplication<Application>(), usuario.numero, uid)
+        }
         cargarVinculos(usuario)
     }
 
