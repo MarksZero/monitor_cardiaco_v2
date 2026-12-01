@@ -62,6 +62,8 @@ internal class MonitoreoServicio : Service() {
     private var bluetooth: ConexionBluetooth? = null
     private var base: BaseDatos? = null
     private var anteriorConectado = false
+    private var avisoDesconexionEnviado = false
+    private var comienzoSinConexion = SystemClock.elapsedRealtime()
     private var ultimaMedicion = 0L
     private var ultimoCompartido = 0L
     private var ultimoReintentoCola = 0L
@@ -117,6 +119,8 @@ internal class MonitoreoServicio : Service() {
         base = BaseDatos(this)
         bluetooth = ConexionBluetooth(this)
         anteriorConectado = false
+        avisoDesconexionEnviado = false
+        comienzoSinConexion = SystemClock.elapsedRealtime()
         ciclo = trabajo.launch {
             while (isActive) {
                 if (!EstadoMonitoreo.pantallaVisible) {
@@ -138,29 +142,44 @@ internal class MonitoreoServicio : Service() {
                             avisos.notify(NOTIFICACION, notificacion("ESP conectado. Monitoreo activo."))
                         }
                         anteriorConectado = true
+                        avisoDesconexionEnviado = false
+                        comienzoSinConexion = SystemClock.elapsedRealtime()
                         if (usuario.rol == "usuario" && activo && bpm > 0) {
                             val ahora = SystemClock.elapsedRealtime()
                             if (ahora - ultimaMedicion >= 10000L) {
-                                HistorialPulso(filesDir).guardar(numero,
-                                    MedicionPulso(System.currentTimeMillis(), bpm,
-                                        estadoPulso(respuesta, bpm)))
-                                ultimaMedicion = ahora
+                                try {
+                                    HistorialPulso(filesDir).guardar(numero,
+                                        MedicionPulso(System.currentTimeMillis(), bpm,
+                                            estadoPulso(respuesta, bpm)))
+                                    ultimaMedicion = ahora
+                                } catch (_: Exception) {
+                                    avisos.notify(NOTIFICACION,
+                                        notificacion("Sensor activo; error al guardar historial."))
+                                }
                             }
                             if (ahora - ultimoCompartido >= 10000L) {
-                                SincronizacionPendientes.encolar(this@MonitoreoServicio, numero,
-                                    "medicion", JSONObject().put("bpm", bpm).put("signal", true))
-                                ultimoCompartido = ahora
+                                try {
+                                    SincronizacionPendientes.encolar(this@MonitoreoServicio, numero,
+                                        "medicion", JSONObject().put("bpm", bpm).put("signal", true))
+                                    ultimoCompartido = ahora
+                                } catch (_: Exception) {
+                                    avisos.notify(NOTIFICACION,
+                                        notificacion("Sensor activo; error al guardar pendientes."))
+                                }
                             }
                         }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
                         checkNotNull(bluetooth).cerrar()
-                        if (anteriorConectado) {
+                        val tiempoSinConexion = SystemClock.elapsedRealtime() - comienzoSinConexion
+                        if (!avisoDesconexionEnviado &&
+                            (anteriorConectado || tiempoSinConexion >= 15000L)) {
                             avisos.notify(NOTIFICACION,
                                 notificacion("ESP desconectado. Reconectando..."))
                             avisos.notify(AVISO, notificacion(
                                 "Se perdió Wi-Fi o Bluetooth con el sensor.", CANAL_AVISOS))
+                            avisoDesconexionEnviado = true
                         }
                         anteriorConectado = false
                     }
