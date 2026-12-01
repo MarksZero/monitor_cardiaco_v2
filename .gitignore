@@ -17,3 +17,19 @@ local.properties
 /functions/node_modules/
 /.firebase-demo-data/
 *-debug.log
+
+# Proyecto Android trasladado a Android/
+/Android/.gradle/
+/Android/.kotlin/
+/Android/.idea/caches/
+/Android/.idea/libraries/
+/Android/.idea/modules.xml
+/Android/.idea/workspace.xml
+/Android/.idea/navEditor.xml
+/Android/.idea/assetWizardSettings.xml
+/Android/local.properties
+/Android/build/
+/Android/app/build/
+/Android/functions/node_modules/
+/Android/.firebase-demo-data/
+/Android/.firebase/

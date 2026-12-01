@@ -4,7 +4,7 @@ CardioMonitor usa Authentication, Firestore y Functions en el PC. Usa cuentas y 
 
 ## Iniciar el servidor
 
-Conecta el PC y los teléfonos a la misma red Wi‑Fi privada. Usa Node.js 20 y Java 21. Desde la raíz del repositorio:
+Conecta el PC y los teléfonos a la misma red Wi‑Fi privada. Usa Node.js 20 y Java 21. Desde la carpeta `Android/` (raíz del proyecto Android Studio):
 
 ```powershell
 npm --prefix functions install
@@ -50,4 +50,4 @@ Las notificaciones de perdida de señal requieren permitir notificaciones; si se
 3. Desde el Usuario, genera el código de vinculación. Cópialo y envíalo al Monitor. En el Monitor, pégalo y guarda el vínculo.
 4. Comprueba que el Usuario aparece en la lista del Monitor. Con el sensor conectado al Usuario, genera una medición y comprueba que aparece en el historial.
 
-Para conectar el sensor y el ESP8266 con el teléfono, sigue la [guía del HC-05](firmware/CONEXION_HC05.md).
+Para conectar el sensor y el ESP8266 con el teléfono, sigue la [guía del HC-05](../Arduino/CONEXION_HC05.md).

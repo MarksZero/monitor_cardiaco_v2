@@ -16,7 +16,7 @@ Comparte GND entre los tres componentes. Durante el uso normal deja KEY/EN y STA
 
 ## Bluetooth HC-05: conexión sencilla
 
-El único sketch es `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`. Conserva Wi-Fi y Bluetooth en paralelo. **La NodeMCU no trae Bluetooth interno:** Android se empareja con el HC-05 físico, no con el ESP8266.
+El único sketch es `CardioMonitor_HC05/CardioMonitor_HC05.ino`. Conserva Wi-Fi y Bluetooth en paralelo. **La NodeMCU no trae Bluetooth interno:** Android se empareja con el HC-05 físico, no con el ESP8266.
 
 ### Opción 1: uso normal sin cambiar el PIN (recomendada)
 
@@ -71,7 +71,7 @@ El nombre del hotspot configurado en código es **`A55 de marks`**. El hotspot d
 
 La contraseña del hotspot **no está escrita en el repositorio**. Para guardarla una sola vez:
 
-1. Abre `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`, deja `MODO_AT = false`, instala ArduinoJson 7 y carga el sketch con Arduino IDE seleccionando **NodeMCU 1.0 (ESP-12E Module)**.
+1. Abre `CardioMonitor_HC05/CardioMonitor_HC05.ino`, deja `MODO_AT = false`, instala ArduinoJson 7 y carga el sketch con Arduino IDE seleccionando **NodeMCU 1.0 (ESP-12E Module)**.
 2. Abre Monitor Serie a **115200 baudios** con **Nueva línea** o **Ambos NL y CR**.
 3. Escribe `WIFI CLAVE <contraseña-del-hotspot>`, reemplazando la parte entre ángulos por la clave real; no escribas los ángulos.
 4. Enciende el hotspot; envía `WIFI IP`. El dispositivo mostrará **su propia IP**, que es la que necesitas introducir en Android.
@@ -86,6 +86,6 @@ El ESP8266 guarda la conexión Wi-Fi en su flash y la reutiliza después de rein
 
 1. Abre `CardioMonitor_HC05/CardioMonitor_HC05.ino` con Arduino IDE, selecciona **NodeMCU 1.0 (ESP-12E Module)** e instala **ArduinoJson 7**. Coloca un token hexadecimal propio de 64 caracteres en la cuenta `esp_usuario`. Para cambiar umbrales desde el administrador, configura un token diferente en `esp_admin`. Carga el sketch.
 2. Empareja el HC-05 en **Ajustes → Bluetooth** del teléfono que usará el Usuario. Usa el PIN configurado en el módulo si Android lo solicita.
-3. Instala la nueva APK siguiendo [la guía de Firebase local](../FIREBASE_WIFI.md). En el teléfono del Usuario, inicia sesión como administrador local. En **Configurar acceso al ESP**, escribe el nombre de la cuenta local del Usuario, elige el HC-05 emparejado e ingresa `esp_usuario` con el mismo token del firmware. Guarda y vuelve a iniciar sesión como Usuario.
+3. Instala la nueva APK siguiendo [la guía de Firebase local](../Android/FIREBASE_WIFI.md). En el teléfono del Usuario, inicia sesión como administrador local. En **Configurar acceso al ESP**, escribe el nombre de la cuenta local del Usuario, elige el HC-05 emparejado e ingresa `esp_usuario` con el mismo token del firmware. Guarda y vuelve a iniciar sesión como Usuario.
 4. En **Conexión con el equipo**, toca **Conectar / probar ESP** y acepta el permiso de dispositivos cercanos si aparece. Coloca el dedo sobre el sensor y espera que se estabilice. El monitor serie del ESP8266 a 115200 baudios sirve para revisar la señal.
 5. Con Firebase local activo, inicia sesión en **Cuenta Firebase** en ambos teléfonos. Genera el código de vinculación en el Usuario y pégalo en el Monitor. Revisa el historial del Monitor mientras el teléfono del Usuario mantiene abierta la app.
