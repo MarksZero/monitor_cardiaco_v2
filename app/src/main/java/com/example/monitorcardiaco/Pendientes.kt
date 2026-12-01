@@ -88,6 +88,16 @@ internal class ColaPendientes(contexto: Context, private val numero: Long) {
         nuevo
     }
 
+    // Se asocian alertas sin UID solo después de un inicio de sesión Firebase
+    // explícito realizado por esta misma cuenta local del Usuario.
+    fun asociarSinUid(uid: String) = synchronized(cerrojo) {
+        require(uid.isNotBlank())
+        val items = leer()
+        if (items.any { it.uid.isEmpty() }) {
+            escribir(items.map { if (it.uid.isEmpty()) it.copy(uid = uid) else it })
+        }
+    }
+
     fun primero(): EventoPendiente? = synchronized(cerrojo) { leer().firstOrNull() }
 
     fun quitar(id: String) = synchronized(cerrojo) {
