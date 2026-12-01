@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val permisoRed = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        if (it) modelo.conectar() else modelo.avisar("Concede acceso a la red local para consultar el ESP.")
+        if (it) activarMonitoreo() else modelo.avisar("Concede acceso a la red local para consultar el ESP.")
     }
 
     private val permisoFirebaseLocal = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -85,6 +85,26 @@ class MainActivity : ComponentActivity() {
     }
     private val permisoUbicacion = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         modelo.enviarSos()
+    }
+
+    private val permisoNotificaciones = registerForActivityResult(ActivityResultContracts.RequestPermission()) { concedido ->
+        if (!concedido) modelo.avisar(
+            "Sin permiso de notificaciones no se mostrarán los avisos de pérdida de señal."
+        )
+    }
+
+    private fun activarMonitoreo() {
+        val usuario = modelo.estado.value.usuario ?: return
+        try {
+            // Android exige iniciar el servicio mientras la app está visible.
+            MonitoreoServicio.iniciar(this, usuario.numero)
+            modelo.conectar()
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) permisoNotificaciones.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (e: Exception) {
+            modelo.avisar("No se pudo iniciar el monitoreo continuo: ${e.message}")
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -163,8 +183,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onStart() { super.onStart(); modelo.empezarConsulta() }
-    override fun onStop() { modelo.detenerConsulta(); super.onStop() }
+    override fun onStart() {
+        super.onStart()
+        EstadoMonitoreo.pantallaVisible = true
+        if (modelo.estado.value.usuario?.numero == MonitoreoServicio.cuentaActiva(this))
+            modelo.conectar()
+        else modelo.empezarConsulta()
+    }
+    override fun onStop() {
+        // El servicio toma el control cuando la pantalla se oculta.
+        modelo.detenerConsulta()
+        EstadoMonitoreo.pantallaVisible = false
+        super.onStop()
+    }
 
     private fun texto(contenido: String, tamano: Float = 16f) = TextView(this).apply {
         text = contenido; textSize = tamano; setPadding(0, 12, 0, 12); contenedor.addView(this)
@@ -298,12 +329,12 @@ class MainActivity : ComponentActivity() {
             boton("Conectar / probar ESP") {
                 lifecycleScope.launch {
                     when (modelo.usaBluetooth()) {
-                        true -> conPermisoBluetooth { modelo.conectar() }
+                        true -> conPermisoBluetooth { activarMonitoreo() }
                         false -> {
                             if (Build.VERSION.SDK_INT >= 37 &&
                                 checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED
                             ) permisoRed.launch("android.permission.ACCESS_LOCAL_NETWORK")
-                            else modelo.conectar()
+                            else activarMonitoreo()
                         }
                         null -> Unit
                     }
