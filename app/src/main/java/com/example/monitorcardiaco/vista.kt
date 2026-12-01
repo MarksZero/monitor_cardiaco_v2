@@ -75,6 +75,9 @@ class Vista(app: Application) : AndroidViewModel(app) {
             }
             interno.update { it.copy(usuario = usuario, usuarios = lista, datos = null, errorConexion = "") }
             actualizarFirebase(usuario)
+            if (MonitoreoServicio.cuentaActiva(getApplication<Application>()) == usuario.numero) {
+                conectar()
+            }
             "Sesión local iniciada. La conexión al ESP es independiente."
         }
     }
