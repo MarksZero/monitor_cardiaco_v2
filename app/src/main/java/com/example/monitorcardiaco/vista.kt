@@ -346,34 +346,73 @@ class Vista(app: Application) : AndroidViewModel(app) {
     fun enviarSos() {
         val usuario = interno.value.usuario ?: return
         ejecutar {
-            val equipo = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 check(base.comprobarUsuario(usuario.numero).rol == "usuario") { "Acceso denegado" }
-                base.leerEquipo(usuario.numero)
             }
             avisar("Buscando ubicación hasta 8 segundos…")
             val ubicacion = getApplication<Application>().obtenerUbicacion()
             val cuerpo = JSONObject().put("kind", "manual")
-            if (ubicacion != null) cuerpo.put("lat", ubicacion.latitude).put("lon", ubicacion.longitude).put("accuracy", ubicacion.accuracy.toDouble())
-            avisar("Enviando SOS…")
-            withContext(Dispatchers.IO) { peticionEquipo(equipo, "/alert", cuerpo) }
-            val ubicacionMensaje = if (ubicacion == null) "sin ubicación" else "con ubicación"
+            if (ubicacion != null) {
+                cuerpo.put("lat", ubicacion.latitude)
+                    .put("lon", ubicacion.longitude)
+                    .put("accuracy", ubicacion.accuracy.toDouble())
+            }
+            val lugar = if (ubicacion == null) "sin ubicación" else "con ubicación"
+
+            // El envío remoto es INDEPENDIENTE del ESP8266. Si Bluetooth o Wi-Fi
+            // con el sensor fallan, el monitor debe poder recibir igualmente el SOS.
+            avisar("Enviando SOS a Firebase…")
             val uid = compartir.usuarioActualSiConfigurado()
             val clave = compartir.clavePropia(usuario.numero)
-            if (uid != null && clave != null) {
-                try {
-                    withContext(Dispatchers.IO) { compartir.publicar(uid, clave, "sos", cuerpo) }
-                    interno.update { it.copy(errorCompartir = "") }
-                    "SOS publicado en el ESP y cifrado en Firebase $ubicacionMensaje."
-                } catch (e: CancellationException) { throw e
-                } catch (e: Exception) {
-                    interno.update { it.copy(errorCompartir = "El SOS llegó al ESP, pero no se compartió en Firebase: ${e.message ?: "error"}") }
-                    "SOS publicado en el ESP $ubicacionMensaje; falló la copia cifrada en Firebase."
-                }
+            var firebaseConfirmado = false
+            var detalleFirebase = ""
+            if (uid == null || clave == null) {
+                detalleFirebase = "Inicia sesión en Firebase y genera el código de vinculación del usuario."
             } else {
-                interno.update {
-                    it.copy(errorCompartir = "El SOS llegó al ESP, pero falta iniciar sesión en Firebase o crear un código de vínculo.")
+                try {
+                    // Un fallo de red no debe bloquear indefinidamente el botón SOS.
+                    firebaseConfirmado = withTimeoutOrNull(12000L) {
+                        withContext(Dispatchers.IO) {
+                            compartir.publicar(uid, clave, "sos", cuerpo)
+                        }
+                        true
+                    } == true
+                    if (!firebaseConfirmado) {
+                        detalleFirebase = "No hubo confirmación del servidor en 12 segundos. Puede haber un envío pendiente."
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    detalleFirebase = e.message ?: "Error al publicar en Firebase."
                 }
-                "SOS publicado en el ESP $ubicacionMensaje; todavía no está compartido con monitores."
+            }
+
+            // Se intenta registrar también el SOS en el ESP, pero su error no
+            // cancela ni revierte el envío remoto al monitor.
+            var espConfirmado = false
+            var detalleEsp = ""
+            try {
+                val equipo = withContext(Dispatchers.IO) { base.leerEquipo(usuario.numero) }
+                withContext(Dispatchers.IO) { peticionEquipo(equipo, "/alert", cuerpo) }
+                espConfirmado = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                detalleEsp = e.message ?: "El ESP8266 no respondió."
+            }
+
+            interno.update {
+                it.copy(errorCompartir = if (firebaseConfirmado) "" else "SOS remoto sin confirmar: $detalleFirebase")
+            }
+            when {
+                firebaseConfirmado && espConfirmado ->
+                    "SOS confirmado en Firebase ($lugar) y registrado en el ESP."
+                firebaseConfirmado ->
+                    "SOS confirmado en Firebase ($lugar). ESP sin respuesta: $detalleEsp"
+                espConfirmado ->
+                    "SOS registrado en el ESP, pero NO confirmado en Firebase: $detalleFirebase"
+                else ->
+                    "SOS NO confirmado en Firebase ni en el ESP. Firebase: $detalleFirebase. ESP: $detalleEsp"
             }
         }
     }
