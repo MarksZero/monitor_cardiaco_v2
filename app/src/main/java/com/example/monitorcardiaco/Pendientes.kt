@@ -83,7 +83,10 @@ internal class ColaPendientes(contexto: Context, private val numero: Long) {
             contenido = cuerpo.toString(),
             fecha = System.currentTimeMillis()
         )
-        items.add(nuevo)
+        if (tipo == "sos") {
+            val posicion = items.indexOfFirst { it.tipo != "sos" }
+            if (posicion < 0) items.add(nuevo) else items.add(posicion, nuevo)
+        } else items.add(nuevo)
         escribir(items)
         nuevo
     }
@@ -99,6 +102,8 @@ internal class ColaPendientes(contexto: Context, private val numero: Long) {
     }
 
     fun primero(): EventoPendiente? = synchronized(cerrojo) { leer().firstOrNull() }
+
+    fun contiene(id: String): Boolean = synchronized(cerrojo) { leer().any { it.id == id } }
 
     fun quitar(id: String) = synchronized(cerrojo) {
         val items = leer()
