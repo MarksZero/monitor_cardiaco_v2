@@ -64,6 +64,7 @@ internal class MonitoreoServicio : Service() {
     private var anteriorConectado = false
     private var ultimaMedicion = 0L
     private var ultimoCompartido = 0L
+    private var ultimoReintentoCola = 0L
     private lateinit var avisos: NotificationManager
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -164,13 +165,11 @@ internal class MonitoreoServicio : Service() {
                         anteriorConectado = false
                     }
                 }
-                // Recupera mensajes pendientes aun si el sensor sigue desconectado.
-                try {
-                    SincronizacionPendientes.enviar(this@MonitoreoServicio, numero)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    // WorkManager mantiene los reintentos persistentes.
+                // Sin bloquear las consultas de BPM: WorkManager realiza la sincronización.
+                val ahora = SystemClock.elapsedRealtime()
+                if (ahora - ultimoReintentoCola >= 30000L) {
+                    ultimoReintentoCola = ahora
+                    SincronizacionPendientes.programarAhora(this@MonitoreoServicio, numero)
                 }
                 delay(2000L)
             }
