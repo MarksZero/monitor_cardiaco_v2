@@ -104,6 +104,9 @@ class Vista(app: Application) : AndroidViewModel(app) {
                 it.copy(firebaseUid = uid, codigoVinculacion = "", estadoVinculacion = "", errorCompartir = "", usuariosVinculados = emptyList(),
                     eventosPorUsuario = emptyMap(), erroresPorUsuario = emptyMap())
             }
+            if (usuario.rol == "usuario") {
+                SincronizacionPendientes.alIniciarFirebase(getApplication(), usuario.numero, uid)
+            }
             cargarVinculos(usuario)
             if (crear) "Cuenta Firebase creada y conectada."
             else "Sesión Firebase iniciada."
@@ -126,6 +129,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
             interno.update { it.copy(estadoVinculacion = "Generando código…", codigoVinculacion = "") }
             try {
                 val codigo = withContext(Dispatchers.IO) { compartir.crearCodigo(usuario.numero) }
+                SincronizacionPendientes.programarAhora(getApplication(), usuario.numero)
                 interno.update { it.copy(codigoVinculacion = codigo, estadoVinculacion = "Código listo para copiar.") }
                 "Código creado. Vence en 10 minutos y solo se puede usar una vez."
             } catch (error: CancellationException) {
@@ -258,14 +262,10 @@ class Vista(app: Application) : AndroidViewModel(app) {
                         if (System.currentTimeMillis() - ultimoRegistroCompartido >= 10000) {
                             ultimoRegistroCompartido = System.currentTimeMillis()
                             try {
-                                withContext(Dispatchers.IO) {
-                                    val uid = compartir.usuarioActualSiConfigurado()
-                                    val clave = compartir.clavePropia(usuario.numero)
-                                    if (uid != null && clave != null) {
-                                        compartir.publicar(uid, clave, "medicion",
-                                            JSONObject().put("bpm", datos.getInt("bpm")).put("signal", true))
-                                    }
-                                }
+                                SincronizacionPendientes.encolar(
+                                    getApplication(), usuario.numero, "medicion",
+                                    JSONObject().put("bpm", datos.getInt("bpm")).put("signal", true)
+                                )
                                 interno.update { it.copy(errorCompartir = "") }
                             } catch (e: CancellationException) { throw e
                             } catch (e: Exception) {
@@ -316,6 +316,7 @@ class Vista(app: Application) : AndroidViewModel(app) {
     }
 
     fun desconectar() {
+        MonitoreoServicio.detener(getApplication())
         consultar = false
         consulta?.cancel(); consulta = null
         bluetooth.cerrar()
@@ -359,60 +360,49 @@ class Vista(app: Application) : AndroidViewModel(app) {
             }
             val lugar = if (ubicacion == null) "sin ubicación" else "con ubicación"
 
-            // El envío remoto es INDEPENDIENTE del ESP8266. Si Bluetooth o Wi-Fi
-            // con el sensor fallan, el monitor debe poder recibir igualmente el SOS.
-            avisar("Enviando SOS a Firebase…")
-            val uid = compartir.usuarioActualSiConfigurado()
-            val clave = compartir.clavePropia(usuario.numero)
-            var firebaseConfirmado = false
-            var detalleFirebase = ""
-            if (uid == null || clave == null) {
-                detalleFirebase = "Inicia sesión en Firebase y genera el código de vinculación del usuario."
-            } else {
-                try {
-                    // Un fallo de red no debe bloquear indefinidamente el botón SOS.
-                    firebaseConfirmado = withTimeoutOrNull(12000L) {
-                        withContext(Dispatchers.IO) {
-                            compartir.publicar(uid, clave, "sos", cuerpo)
-                        }
-                        true
-                    } == true
-                    if (!firebaseConfirmado) {
-                        detalleFirebase = "No hubo confirmación del servidor en 12 segundos. Puede haber un envío pendiente."
+            // Guardar ANTES de utilizar la red: el registro cifrado sobrevive al
+            // cierre de la app y mantiene su ID en todos los reintentos.
+            avisar("Guardando SOS de forma segura…")
+            val pendiente = SincronizacionPendientes.encolar(
+                getApplication(), usuario.numero, "sos", cuerpo
+            )
+            avisar("Intentando entregar SOS al monitor…")
+            val firebaseConfirmado = try {
+                withTimeoutOrNull(13000L) {
+                    SincronizacionPendientes.enviar(getApplication(), usuario.numero)
+                    withContext(Dispatchers.IO) {
+                        !ColaPendientes(getApplication(), usuario.numero).contiene(pendiente.id)
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    detalleFirebase = e.message ?: "Error al publicar en Firebase."
-                }
+                } == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
             }
 
-            // Se intenta registrar también el SOS en el ESP, pero su error no
-            // cancela ni revierte el envío remoto al monitor.
+            // El sensor es independiente de la entrega remota.
             var espConfirmado = false
-            var detalleEsp = ""
             try {
                 val equipo = withContext(Dispatchers.IO) { base.leerEquipo(usuario.numero) }
                 withContext(Dispatchers.IO) { peticionEquipo(equipo, "/alert", cuerpo) }
                 espConfirmado = true
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                detalleEsp = e.message ?: "El ESP8266 no respondió."
+            } catch (_: Exception) {
+                // El SOS cifrado continúa en la cola aunque el ESP no esté disponible.
             }
-
-            interno.update {
-                it.copy(errorCompartir = if (firebaseConfirmado) "" else "SOS remoto sin confirmar: $detalleFirebase")
-            }
+            val detalle = if (firebaseConfirmado) "" else
+                "SOS guardado localmente y pendiente de confirmación remota. Se reintentará al recuperar Firebase."
+            interno.update { it.copy(errorCompartir = detalle) }
             when {
                 firebaseConfirmado && espConfirmado ->
                     "SOS confirmado en Firebase ($lugar) y registrado en el ESP."
                 firebaseConfirmado ->
-                    "SOS confirmado en Firebase ($lugar). ESP sin respuesta: $detalleEsp"
+                    "SOS confirmado en Firebase ($lugar). El ESP no respondió."
                 espConfirmado ->
-                    "SOS registrado en el ESP, pero NO confirmado en Firebase: $detalleFirebase"
+                    "SOS guardado en este teléfono y en el ESP ($lugar), pero el monitor aún NO lo recibió."
                 else ->
-                    "SOS NO confirmado en Firebase ni en el ESP. Firebase: $detalleFirebase. ESP: $detalleEsp"
+                    "SOS guardado de forma cifrada ($lugar), PENDIENTE de entrega al monitor."
             }
         }
     }
