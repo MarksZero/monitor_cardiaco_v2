@@ -190,18 +190,22 @@ class CompartirDatos(private val contexto: Context) {
         return vinculo
     }
 
-    suspend fun publicar(uid: String, clave: ByteArray, tipo: String, contenido: JSONObject) {
+    suspend fun publicar(uid: String, clave: ByteArray, tipo: String, contenido: JSONObject, id: String) {
         check(usuarioActual() == uid) { "La sesión de Firebase cambió; vuelve a iniciar sesión." }
+        require(id.matches(Regex("[a-f0-9]{32}"))) { "ID de evento inválido" }
+        val documento = firestore.collection("users").document(uid).collection("events").document(id)
+        // La comprobación contra servidor permite recuperar confirmaciones perdidas.
+        // No sobrescribir eventos existentes: Firestore prohíbe actualizarlos.
+        if (documento.get(com.google.firebase.firestore.Source.SERVER).esperar().exists()) return
         val cifrado = CodigoVinculacion.cifrar(clave, JSONObject()
             .put("type", tipo)
             .put("content", contenido)
             .toString())
-        firestore.collection("users").document(uid).collection("events")
-            .add(mapOf(
-                "iv" to cifrado.getString("iv"),
-                "ciphertext" to cifrado.getString("ciphertext"),
-                "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
-            )).esperar()
+        documento.set(mapOf(
+            "iv" to cifrado.getString("iv"),
+            "ciphertext" to cifrado.getString("ciphertext"),
+            "createdAt" to com.google.firebase.firestore.FieldValue.serverTimestamp()
+        )).esperar()
     }
 
     fun observar(
