@@ -14,30 +14,53 @@ El teléfono del **Usuario** consulta el ESP8266 por Bluetooth Classic (SPP). El
 
 Comparte GND entre los tres componentes. Durante el uso normal deja KEY/EN y STATE sin conectar. El firmware usa el HC-05 en modo de datos a 9600 baudios.
 
-## Un solo sketch para configurar y utilizar el HC-05
+## Bluetooth HC-05: conexión sencilla
 
-Todo se encuentra en `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`. No necesitas cargar un segundo programa.
+El único sketch es `firmware/CardioMonitor_HC05/CardioMonitor_HC05.ino`. Conserva Wi-Fi y Bluetooth en paralelo. **La NodeMCU no trae Bluetooth interno:** Android se empareja con el HC-05 físico, no con el ESP8266.
 
-### Valores que puedes modificar al principio
+### Opción 1: uso normal sin cambiar el PIN (recomendada)
 
-- `MODO_AT`: `true` para configurar el HC-05; `false` para medir BPM.
-- `VELOCIDAD_USB`: 115200 para Monitor Serie.
-- `VELOCIDAD_AT`: 38400 habitual del modo AT completo.
-- `VELOCIDAD_DATOS`: 9600 para uso normal.
-- `CUENTAS`: completa localmente las credenciales de las cuentas habilitadas; no publiques credenciales reales.
-- `AMPLITUD_MINIMA` e `INVERTIR_SENAL`: ajustes de sensibilidad del XD-58D.
-- `PIN_BT_RX` y `PIN_BT_TX`: cambia estos pines solo si cambiaste el cableado.
+1. Conecta el HC-05 como indica la tabla, **sin activar KEY/EN**.
+2. Deja `MODO_AT = false`, instala **ArduinoJson 7**, selecciona **NodeMCU 1.0 (ESP-12E Module)** y carga el sketch.
+3. Desde Ajustes de Android, busca `HC-05` (o el nombre que ya tenga), empareja e introduce el PIN real del módulo si lo pide. Los valores habituales de fábrica son `1234` o `0000`; **no se cambian al cargar el firmware**.
+4. En CardioMonitor, con una cuenta administrador, entra a **Configurar acceso al ESP**, pulsa **Elegir HC-05 emparejado** y guarda el usuario `esp_usuario` junto con su token de 64 caracteres, configurado también en `CUENTAS` en el sketch. Regresa a la cuenta Usuario y toca **Conectar / probar ESP**.
 
-### Primera configuración Bluetooth
+**Si el HC-05 ni siquiera aparece en el escaneo de Android**, no es un problema que arregle el sketch: verifica alimentación, modo normal y si puedes detectarlo en otro teléfono. Para emparejarse no necesita Arduino ni código AT.
 
-1. Abre el sketch único con Arduino IDE, selecciona NodeMCU 1.0 (ESP-12E Module) e instala ArduinoJson 7.
-2. Cambia `MODO_AT = true`, carga el programa y enciende el HC-05 físicamente en modo AT usando KEY/EN según el módulo. El cambio de software no activa por sí solo el modo AT del HC-05.
-3. Abre Monitor Serie a 115200, con Ambos NL y CR, y envía `AT`. Debe contestar `OK`.
-4. Puedes consultar `AT+PSWD?`, definir `AT+PSWD=6382`, consultar de nuevo y usar `AT+UART=9600,0,0`. Algunos modelos requieren comillas en el comando de PIN.
-5. Apaga el HC-05 y sal del modo AT físico. Cambia `MODO_AT = false`; completa las credenciales necesarias en `CUENTAS` y vuelve a cargar EL MISMO sketch.
-6. En Android, empareja con el PIN definido y configura el acceso al ESP en CardioMonitor.
+### Prueba independiente desde una terminal Bluetooth
 
-Durante el monitoreo, el HC-05 funciona en modo datos a 9600 y el XD-58D se lee desde A0. El Monitor Serie funciona a 115200.
+Puedes comprobar el enlace antes de configurar la app:
+
+1. Empareja el módulo en Android, abre una aplicación de terminal **Bluetooth Classic SPP** y conéctate al HC-05.
+2. Envía este mensaje JSON seguido de **Nueva línea (LF)**:
+
+```json
+{"path":"/ping"}
+```
+
+3. Si está bien comunicado, responde una línea JSON con `code: 200` y `body.ok: true`. Si no responde, comprueba velocidad UART de datos `9600`, cableado y emparejamiento.
+4. Para ver el diagnóstico por USB, abre el Monitor Serie de Arduino IDE a `115200`, selecciona **Nueva línea** y escribe `BT INFO`. El ESP informa los pines, la velocidad y las solicitudes SPP válidas recibidas. El firmware **no puede leer la MAC ni el PIN actual del HC-05 en modo datos**.
+
+### Opción 2: cambiar automáticamente nombre y PIN (solo si es necesario)
+
+En el encabezado del sketch aparecen:
+
+```cpp
+constexpr bool MODO_AT = false;
+constexpr char BT_NOMBRE[] = "CardioMonitor";
+constexpr char BT_PIN[] = "6382";
+constexpr unsigned long VELOCIDAD_DATOS = 9600;
+```
+
+Cambiar las constantes **no reprograma el HC-05** por sí solo: es necesario ingresar físicamente al modo AT. El HC-05 tiene firmware propio.
+
+1. Cambia `MODO_AT = true` y carga el **mismo sketch**.
+2. Con el HC-05 **apagado**, activa KEY/EN según su modelo o mantén presionado el botón al alimentarlo; verifica el parpadeo lento habitual de modo AT completo.
+3. Abre el Monitor Serie a `115200` con **Ambos NL y CR**. Al reiniciar el ESP, buscará el HC-05 a `38400` y `9600`, y si responde a `AT`, intentará fijar `ROLE=0` (esclavo), el nombre, el PIN y la UART de datos a `9600`.
+4. Solo considera confirmada la configuración si indica `HC-05 CONFIGURADO`. Si el módulo no responde o alguna instrucción falla, verás un diagnóstico; no presupongas que el PIN cambió.
+5. Apaga el HC-05, desactiva KEY/EN, cambia `MODO_AT = false`, carga nuevamente el sketch y reinicia. Si Android conserva un vínculo anterior, elimínalo y empareja otra vez.
+
+Los comandos AT varían entre versiones y clones; **no existe un método universal para cambiar el PIN de un HC-05 sin entrar en modo AT**. Si no logras configurarlo, puedes usar el PIN original.
 
 ## Wi-Fi del ESP8266 (sin quitar Bluetooth)
 
