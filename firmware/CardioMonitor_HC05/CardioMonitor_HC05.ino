@@ -15,7 +15,6 @@ constexpr char BT_PIN[] = "6382";             // PIN deseado; no cambia sin modo
 // <<< CAMBIAR AQUI si cambia el nombre del hotspot (solo 2.4 GHz).
 constexpr char WIFI_SSID[] = "A55 de marks";
 // La clave WiFi se configura una vez por USB, no se guarda en GitHub.
-constexpr uint32_t REINTENTO_WIFI_MS = 15000;
 // Edita los tokens en CUENTAS y calibra el sensor si es necesario.
 // ================================================================
 #include <Arduino.h>
@@ -24,6 +23,9 @@ constexpr uint32_t REINTENTO_WIFI_MS = 15000;
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <math.h>
+
+
+constexpr uint32_t REINTENTO_WIFI_MS = 15000;
 
 // Coloca un token hexadecimal distinto de 64 caracteres en cada cuenta que uses.
 // Las cuentas con token vacío están deshabilitadas.
@@ -35,7 +37,7 @@ struct Cuenta {
 
 const Cuenta CUENTAS[] = {
     {"esp_admin", "", "admin"},
-    {"esp_usuario", "", "patient"},
+    {"esp_usuario", "0d70bf798fd6f147fd14dc8fac4b75fa2b5626ad9411e55362ae614b023562d5", "patient"},
     {"esp_monitor", "", "family"},
 };
 
@@ -540,10 +542,7 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.begin();
-  const char* cabeceras[] = {"X-User", "Authorization"};
-  web.collectHeaders(cabeceras, 2);
-  web.on("/status", HTTP_GET, atenderWeb);
-  web.on("/config", HTTP_POST, atenderWeb);
+  web.collectHeaders("X-User", "Authorization");  
   web.on("/alert", HTTP_POST, atenderWeb);
   web.onNotFound(atenderWeb);
   Serial.print(F("Hotspot objetivo: ")); Serial.println(WIFI_SSID);
