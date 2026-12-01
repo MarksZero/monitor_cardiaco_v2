@@ -50,13 +50,13 @@ internal object SincronizacionPendientes {
 
     suspend fun encolar(
         contexto: Context, cuenta: Long, tipo: String, contenido: JSONObject
-    ): Int {
+    ): EventoPendiente {
         val uid = CompartirDatos(contexto).usuarioActualSiConfigurado()
         val cola = ColaPendientes(contexto, cuenta)
-        withContext(Dispatchers.IO) { cola.agregar(uid, tipo, contenido) }
+        val evento = withContext(Dispatchers.IO) { cola.agregar(uid, tipo, contenido) }
         programar(contexto, cuenta)
         programarAhora(contexto, cuenta)
-        return withContext(Dispatchers.IO) { cola.cantidad() }
+        return evento
     }
 
     suspend fun alIniciarFirebase(contexto: Context, cuenta: Long, uid: String) {
