@@ -511,7 +511,7 @@ bool configurarHc05() {
   const bool rol = comandoAT("AT+ROLE=0");
   const bool nombre = comandoAT(String("AT+NAME=") + BT_NOMBRE);
   bool pin = comandoAT(String("AT+PSWD=") + BT_PIN);
-  if (!pin) pin = comandoAT(String("AT+PSWD=\\\"") + BT_PIN + "\\\"");
+  if (!pin) pin = comandoAT(String("AT+PSWD=") + char(34) + BT_PIN + char(34));
   const bool velocidad = comandoAT("AT+UART=9600,0,0");
   const bool completo = rol && nombre && pin && velocidad;
   if (completo) {
