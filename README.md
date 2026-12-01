@@ -1,50 +1,31 @@
 # CardioMonitor
 
-Código organizado por plataforma. **Abre `Android/` como proyecto en Android Studio**; la carpeta `Arduino/` contiene el firmware de la NodeMCU ESP8266.
-
-## Estructura
+Repositorio separado por plataforma:
 
 ```text
 Android/
-  app/                      # Aplicación Android (Kotlin)
-  functions/                # Funciones del emulador Firebase
-  firebase/                 # Documentación Firebase
-  firebase.demo.json
-  firebase.json
+  app/                    # Aplicación Android en Kotlin
+  functions/              # Firebase Functions
+  firebase/               # Información de Firebase
+  firebase.demo.json      # Configuración de los emuladores
   firestore.rules
-  gradle/                   # Gradle Wrapper y catálogo de dependencias
+  gradle/
   gradlew
-  gradlew.bat
   settings.gradle.kts
-  FIREBASE_WIFI.md
+  FIREBASE_WIFI.md        # Cómo iniciar Firebase y conectar los teléfonos
 Arduino/
   CardioMonitor_HC05/
-    CardioMonitor_HC05.ino   # Firmware XD-58D, ESP8266 y HC-05
-  CONEXION_HC05.md
+    CardioMonitor_HC05.ino # Sketch ESP8266 + XD-58D + HC-05
 ```
 
-## Aplicación Android y Firebase local
+## Abrir la aplicación
 
-Desde la raíz de este repositorio:
+En Android Studio, abre la carpeta **`Android/`**, no la raíz del repositorio.
 
-```bash
-cd Android
-npm --prefix functions install
-npx --yes firebase-tools@15.37.0 emulators:start --config firebase.demo.json --project demo-cardiomonitor --only auth,firestore,functions --import=.firebase-demo-data --export-on-exit
-```
+Para levantar Firebase y conectar los teléfonos, sigue las [instrucciones de Firebase local](Android/FIREBASE_WIFI.md). Todos los comandos de Gradle y Firebase se ejecutan desde `Android/`.
 
-En otra terminal, dentro de `Android/`, compila para teléfonos físicos indicando la **IP actual del notebook** (no la IP del teléfono):
+## Abrir el firmware
 
-```bash
-bash ./gradlew :app:assembleDebug -PfirebaseLocalHost=192.168.115.44
-```
+En Arduino IDE, abre directamente **`Arduino/CardioMonitor_HC05/CardioMonitor_HC05.ino`** y selecciona la placa **NodeMCU 1.0 (ESP-12E Module)**. El firmware requiere ArduinoJson 7.
 
-El APK resultante estará en `Android/app/build/outputs/apk/debug/app-debug.apk` (ruta desde la raíz del repositorio). Consulta [la guía de Firebase local](Android/FIREBASE_WIFI.md).
-
-## Arduino (NodeMCU ESP8266)
-
-Abre `Arduino/CardioMonitor_HC05/CardioMonitor_HC05.ino` con Arduino IDE y utiliza **NodeMCU 1.0 (ESP-12E Module)**. Consulta [cableado y emparejamiento HC-05](Arduino/CONEXION_HC05.md).
-
-No copies el contenido de `Arduino/` al proyecto Android Studio, ni muevas los archivos de Gradle fuera de `Android/`.
-
-**Seguridad:** el firmware no debe publicarse con tokens reales de acceso al ESP8266. Rota los tokens expuestos anteriormente y evita incluirlos en futuros commits.
+**Seguridad:** no publiques claves Wi-Fi ni tokens de autenticación del ESP8266 en el código o en commits. Si alguna credencial ya se publicó, reemplázala.
